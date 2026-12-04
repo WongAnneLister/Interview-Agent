@@ -15,6 +15,10 @@
   （LiveKit 的 resume_false_interruption）。面试官说话时候选人只说了应答词（词表
   turn_keywords.yaml 的 backchannel），这一轮不交给编排器。被打断的那段话只记录实际播出的文字
   （SpeechHandle.chat_items），截断在 driver 里做。TURN_INTERRUPTION_ENABLED=false 可关闭。
+- 前端事件（PR-32，协议见 voice/events.py）：状态、阶段、当前题目、结束经 EventChannel 按顺序发给
+  候选人；面试结束先把 ended 发出去再关会话。控制命令走 RPC interview.command，只接受本场候选人，
+  排进 driver 的收件箱。字幕用框架自带的 lk.transcription；框架的文字输入（lk.chat）关掉，
+  候选人只能用语音回答。
 - 优雅退出由 LiveKit CLI 完成（非 dev 模式）：收到停止信号后不再接新任务，
   最多等 drain_timeout_s 让进行中的面试结束。
 
@@ -26,10 +30,11 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 
 import structlog
+from livekit import rtc
 from livekit.agents import (
     Agent,
     AgentServer,
@@ -53,7 +58,7 @@ from interview.config import Settings, TurnSettings, get_settings
 from interview.db.models import UsageRole
 from interview.db.session import create_engine, make_sessionmaker
 from interview.domain.orchestrator import InterviewOrchestrator
-from interview.domain.orchestrator_events import orchestrator_config
+from interview.domain.orchestrator_events import CommandName, WireEvent, orchestrator_config
 from interview.domain.orchestrator_store import InterviewNotFound
 from interview.domain.report import ReportRunner, request_report
 from interview.domain.state_machine import InterviewState, Phase
@@ -68,7 +73,13 @@ from interview.observability.tracing import init_tracing
 from interview.providers.observed import CallContext
 from interview.providers.registry import ProviderRegistry
 from interview.voice.driver import Playout, SentenceSink, SessionClock, Speaker, VoiceDriver
-from interview.voice.session import DispatchMetadata
+from interview.voice.events import (
+    COMMAND_METHOD,
+    EVENTS_TOPIC,
+    VoiceEvents,
+    parse_command,
+)
+from interview.voice.session import DispatchMetadata, candidate_identity
 from interview.voice.stt_plugin import ProviderSTT
 from interview.voice.tts_plugin import ProviderTTS
 from interview.voice.turn_policy import Endpointing, classify, endpointing_for
@@ -77,6 +88,45 @@ log = structlog.get_logger(__name__)
 
 # 报告生成之外再给的余量（秒）：存档、等用量写库
 SESSION_END_MARGIN_S = 60
+# 发一条前端事件最多等多久（候选人已离开时不卡住）；收尾时最多等多久把排队的发完
+EVENT_SEND_TIMEOUT_S = 5.0
+EVENT_DRAIN_TIMEOUT_S = 10.0
+
+
+class EventChannel:
+    """按顺序把前端事件发到房间（文本流 interview.events）；发不出去只记日志。"""
+
+    def __init__(self, send: Callable[[str], Awaitable[object]]) -> None:
+        self._send = send
+        self._queue: asyncio.Queue[WireEvent | None] = asyncio.Queue()
+        self._task = asyncio.create_task(self._run(), name="voice_events")
+
+    @classmethod
+    def for_room(cls, room: rtc.Room) -> EventChannel:
+        return cls(lambda text: room.local_participant.send_text(text, topic=EVENTS_TOPIC))
+
+    def send(self, event: WireEvent) -> None:
+        if not self._task.done():
+            self._queue.put_nowait(event)
+
+    async def _run(self) -> None:
+        while (event := await self._queue.get()) is not None:
+            try:
+                await asyncio.wait_for(self._send(event.model_dump_json()), EVENT_SEND_TIMEOUT_S)
+            except Exception as exc:
+                log.warning(
+                    "voice_event_send_failed", kind=type(event).__name__, error=type(exc).__name__
+                )
+
+    async def aclose(self) -> None:
+        """发完已排队的再停（最多 EVENT_DRAIN_TIMEOUT_S）；可重复调用。"""
+        if self._task.done():
+            return
+        self._queue.put_nowait(None)
+        try:
+            await asyncio.wait_for(asyncio.shield(self._task), EVENT_DRAIN_TIMEOUT_S)
+        except TimeoutError:
+            await utils.aio.cancel_and_wait(self._task)
 
 
 class _HandlePlayout:
@@ -182,9 +232,10 @@ class InterviewAgent(Agent):
         clock: SessionClock,
         *,
         make_driver: Callable[[Speaker, StateCallback], VoiceDriver],
-        on_ended: Callable[[], None],
+        on_ended: Callable[[], Awaitable[None]],
         turn: TurnSettings,
         keywords: TurnKeywords,
+        events: VoiceEvents | None = None,
     ) -> None:
         super().__init__(instructions="interview")  # pyright: ignore[reportUnknownMemberType]
         self._clock = clock
@@ -192,6 +243,7 @@ class InterviewAgent(Agent):
         self._on_ended = on_ended
         self._turn = turn
         self._keywords = keywords
+        self._events = events
         self._session: AgentSession[None] | None = None
         self._done_requested = False  # 本轮已经因为“我说完了”提前结束过
         self._driver: VoiceDriver | None = None
@@ -217,13 +269,30 @@ class InterviewAgent(Agent):
             )
 
         turns = TurnTaker(self._turn, apply)
+        events = self._events
+
+        def on_state(state: InterviewState | None) -> None:
+            turns.update(state)
+            if events is not None:
+                events.state(state)
+
         speaker = LiveKitSpeaker(session, interruptions=self._turn.interruption_enabled)
-        self._driver = self._make_driver(speaker, turns.update)
+        self._driver = self._make_driver(speaker, on_state)
         self._task = asyncio.create_task(self._drive(self._driver), name="voice_driver")
 
     async def _drive(self, driver: VoiceDriver) -> None:
         if await driver.run():
-            self._on_ended()
+            if self._events is not None:
+                self._events.ended()
+            await self._on_ended()
+
+    def command(self, name: CommandName) -> bool:
+        """前端的控制命令；driver 还没起来时返回 False。"""
+        if self._driver is None:
+            return False
+        log.info("voice_command", command=name)
+        self._driver.command(name)
+        return True
 
     def _on_user_state(self, event: UserStateChangedEvent) -> None:
         if event.new_state == "speaking" and self._speech_started_ms is None:
@@ -243,6 +312,8 @@ class InterviewAgent(Agent):
 
     def _on_agent_state(self, event: AgentStateChangedEvent) -> None:
         self._agent_speaking = event.new_state == "speaking"
+        if self._events is not None:
+            self._events.speaking(self._agent_speaking)
         # 一轮的体感延迟：候选人停下 → 面试官开口（过渡语或正文），C8 / PR-33
         if event.new_state == "speaking" and self._stopped_at is not None:
             log.info(
@@ -302,6 +373,25 @@ def turn_handling(settings: Settings) -> TurnHandlingOptions:
     if turn.detector_enabled:
         options["turn_detection"] = TurnDetector(version="v1-mini")
     return options
+
+
+def command_handler(
+    agent: InterviewAgent, candidate: str
+) -> Callable[[rtc.RpcInvocationData], Awaitable[str]]:
+    """RPC interview.command 的处理函数：只接受本场候选人，载荷不合法回 400。"""
+
+    async def handle(data: rtc.RpcInvocationData) -> str:
+        if data.caller_identity != candidate:
+            raise rtc.RpcError(403, "forbidden")
+        try:
+            name = parse_command(data.payload)
+        except ValueError:
+            raise rtc.RpcError(400, "invalid command") from None
+        if not agent.command(name):
+            raise rtc.RpcError(409, "interview not started")
+        return "ok"
+
+    return handle
 
 
 @dataclass
@@ -408,8 +498,16 @@ async def entrypoint(ctx: JobContext) -> None:
     stt.prewarm()
     tts.prewarm()
 
+    channel = EventChannel.for_room(ctx.room)
+    ctx.add_shutdown_callback(channel.aclose)
+    events = VoiceEvents(channel.send, lambda: orchestrator.current_question)
+
+    async def hang_up() -> None:
+        await channel.aclose()  # ended 发出去再关房间，前端据此去报告页
+        ctx.shutdown("interview ended")
+
     clock = SessionClock(state.clock_ms if state is not None else 0)
-    job.agent = InterviewAgent(
+    agent = InterviewAgent(
         clock,
         make_driver=lambda speaker, on_state: VoiceDriver(
             orchestrator,
@@ -418,10 +516,17 @@ async def entrypoint(ctx: JobContext) -> None:
             language=meta.language,
             tick_interval_s=settings.app.ws_tick_interval_s,
             on_state=on_state,
+            on_event=events.relay,
+            on_busy=events.busy,
         ),
-        on_ended=lambda: ctx.shutdown("interview ended"),
+        on_ended=hang_up,
         turn=settings.turn,
         keywords=load_keywords(settings.turn.keywords_file),
+        events=events,
+    )
+    job.agent = agent
+    ctx.room.local_participant.register_rpc_method(
+        COMMAND_METHOD, command_handler(agent, candidate_identity(meta.user_id))
     )
     session = AgentSession[None](
         vad=ctx.proc.userdata["vad"],
@@ -435,7 +540,7 @@ async def entrypoint(ctx: JobContext) -> None:
     await session.start(  # pyright: ignore[reportUnknownMemberType]
         job.agent,
         room=ctx.room,
-        room_options=room_io.RoomOptions(delete_room_on_close=True),
+        room_options=room_io.RoomOptions(delete_room_on_close=True, text_input=False),
         record=False,
     )
     log.info(

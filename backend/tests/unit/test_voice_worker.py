@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from livekit import rtc
 from livekit.agents import llm
 from livekit.agents.inference import TurnDetector
 from pydantic import ValidationError
@@ -18,13 +20,16 @@ from interview.db.models import Language
 from interview.domain.state_machine import Directive, InterviewState, Phase
 from interview.domain.turn_intents import default_keywords
 from interview.voice.driver import SessionClock
+from interview.voice.events import VoiceStateEvent
 from interview.voice.session import DispatchMetadata
 from interview.voice.turn_policy import Endpointing
 from interview.voice.worker import (
+    EventChannel,
     InterviewAgent,
     TurnTaker,
     _JobState,  # pyright: ignore[reportPrivateUsage]
     build_server,
+    command_handler,
     entrypoint,
     on_session_end,
     prewarm,
@@ -89,7 +94,7 @@ def make_agent() -> tuple[InterviewAgent, MagicMock, FakeWall]:
     agent = InterviewAgent(
         SessionClock(0, wall=wall),
         make_driver=lambda _speaker, _on_state: driver,
-        on_ended=lambda: None,
+        on_ended=AsyncMock(),
         turn=TurnSettings.model_validate({}),
         keywords=default_keywords(),
     )
@@ -216,3 +221,57 @@ def test_done_phrase_commits_the_turn_once() -> None:
     for text in ("……吞吐提升了三倍。就这些。", "就这些。"):
         agent._on_transcript(MagicMock(transcript=text, is_final=False))  # pyright: ignore[reportPrivateUsage]
     session.commit_user_turn.assert_called_once()  # 同一轮只提前结束一次
+
+
+def rpc(payload: str, caller: str = "candidate-1") -> rtc.RpcInvocationData:
+    return rtc.RpcInvocationData(
+        request_id="r", caller_identity=caller, payload=payload, response_timeout=5.0
+    )
+
+
+async def test_command_rpc_accepts_only_the_candidate() -> None:
+    agent = MagicMock(spec=InterviewAgent)
+    agent.command.return_value = True
+    handle = command_handler(agent, "candidate-1")
+    assert await handle(rpc('{"command": "pause"}')) == "ok"
+    agent.command.assert_called_once_with("pause")
+    for data, code in [
+        (rpc('{"command": "pause"}', caller="someone"), 403),
+        (rpc('{"command": "reboot"}'), 400),
+    ]:
+        with pytest.raises(rtc.RpcError) as error:
+            await handle(data)
+        assert error.value.code == code
+    agent.command.return_value = False  # driver 还没起来
+    with pytest.raises(rtc.RpcError):
+        await handle(rpc('{"command": "end"}'))
+
+
+async def test_event_channel_sends_in_order_and_survives_failures() -> None:
+    sent: list[str] = []
+
+    async def send(text: str) -> None:
+        if "paused" in text:
+            raise RuntimeError("participant left")
+        sent.append(text)
+
+    channel = EventChannel(send)
+    for value in ("speaking", "paused", "listening"):
+        channel.send(VoiceStateEvent(value=value))  # type: ignore[arg-type]
+    with capture_logs() as logs:
+        await channel.aclose()
+    await channel.aclose()  # 可重复调用
+    channel.send(VoiceStateEvent(value="thinking"))  # 关了之后不再排队
+    assert [json.loads(text)["value"] for text in sent] == ["speaking", "listening"]
+    assert [e["event"] for e in logs] == ["voice_event_send_failed"]
+
+
+async def test_agent_reports_speaking_and_forwards_commands() -> None:
+    agent, driver, _ = make_agent()
+    events = MagicMock()
+    agent._events = events  # pyright: ignore[reportPrivateUsage]
+    agent._on_agent_state(MagicMock(new_state="speaking", created_at=100.0))  # pyright: ignore[reportPrivateUsage]
+    agent._on_agent_state(MagicMock(new_state="listening", created_at=101.0))  # pyright: ignore[reportPrivateUsage]
+    assert [c.args for c in events.speaking.call_args_list] == [(True,), (False,)]
+    assert agent.command("repeat") is True
+    driver.command.assert_called_once_with("repeat")

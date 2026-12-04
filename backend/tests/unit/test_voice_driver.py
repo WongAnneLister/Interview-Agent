@@ -17,9 +17,10 @@ from interview.domain.orchestrator_events import (
     InterviewerDone,
     InterviewerSentence,
     OrchestratorEvent,
+    StageEvent,
     StateEvent,
 )
-from interview.domain.state_machine import InterviewState
+from interview.domain.state_machine import InterviewState, Phase
 from interview.voice.driver import DISCLOSURE, RESUME, SessionClock, VoiceDriver
 
 TURN = uuid.uuid4()
@@ -44,6 +45,7 @@ class FakePlayout:
     text: str = ""
     interrupted: bool = False
     stopped: bool = False  # 被 driver 主动打断（排在后面的那段）
+    finished: bool = False
     callbacks: list[Any] = field(default_factory=list[Any])
 
     async def wait(self) -> None:
@@ -57,7 +59,15 @@ class FakePlayout:
         self.stopped = True
 
     def on_done(self, callback: Any) -> None:
-        self.callbacks.append(callback)
+        if self.finished:
+            callback(self)
+        else:
+            self.callbacks.append(callback)
+
+    def finish(self) -> None:
+        self.finished = True
+        for callback in self.callbacks:
+            callback(self)
 
     def cut(self, spoken: str) -> None:
         """模拟候选人打断：只播出了 spoken。"""
@@ -122,6 +132,10 @@ class FakeOrchestrator:
     checkpoints: int = 0
     closed: bool = False
     truncated: list[str] = field(default_factory=list[str])
+    snap: list[OrchestratorEvent] = field(default_factory=list[OrchestratorEvent])
+
+    def snapshot(self) -> list[OrchestratorEvent]:
+        return list(self.snap)
 
     async def _emit(self, events: Sequence[OrchestratorEvent]) -> AsyncGenerator[OrchestratorEvent]:
         for event in events:
@@ -165,7 +179,7 @@ class FakeWall:
 
 
 def make(
-    orchestrator: FakeOrchestrator, *, base_ms: int = 0, tick_s: float = 0.01
+    orchestrator: FakeOrchestrator, *, base_ms: int = 0, tick_s: float = 0.01, **hooks: Any
 ) -> tuple[VoiceDriver, FakeSpeaker, FakeWall]:
     wall = FakeWall()
     speaker = FakeSpeaker()
@@ -175,6 +189,7 @@ def make(
         SessionClock(base_ms, wall=wall),
         language=Language.ZH,
         tick_interval_s=tick_s,
+        **hooks,
     )
     return driver, speaker, wall
 
@@ -350,3 +365,60 @@ async def test_disclosure_cannot_be_interrupted() -> None:
     assert await driver.run() is True
     assert speaker.uninterruptible == [DISCLOSURE[Language.ZH]]
     assert orchestrator.truncated == []
+
+
+def stage(phase: Phase, remaining_s: int) -> StageEvent:
+    return StageEvent(phase=phase, remaining_s=remaining_s, total_remaining_s=remaining_s)
+
+
+async def test_commands_share_the_inbox_with_turns() -> None:
+    orchestrator = FakeOrchestrator(repeat=speech("请介绍自己。"), replies=[[EndedEvent()]])
+    orchestrator.state = object()  # type: ignore[assignment]
+    driver, _, _ = make(orchestrator, tick_s=5)
+    driver.command("skip")
+    driver.user_turn("好的", 0, 100)
+    assert await driver.run() is True
+    assert [call[:2] for call in orchestrator.calls] == [
+        ("command", "repeat"),  # 续面
+        ("command", "skip"),
+        ("turn", "好的"),
+    ]
+
+
+async def test_stage_events_and_the_snapshot_go_to_the_frontend() -> None:
+    relayed: list[OrchestratorEvent] = []
+    orchestrator = FakeOrchestrator(
+        opening=[stage(Phase.OPENING, 60), *speech("你好。")],
+        snap=[stage(Phase.OPENING, 59), StateEvent(value="listening")],
+    )
+    driver, _, _ = make(orchestrator, tick_s=5, on_event=relayed.append)
+    task = asyncio.create_task(driver.run())
+    await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    # 说话、状态事件语音层自己处理，只转阶段；开始后补发一次快照
+    assert relayed == [
+        stage(Phase.OPENING, 60),
+        stage(Phase.OPENING, 59),
+        StateEvent(value="listening"),
+    ]
+
+
+async def test_busy_until_the_reply_has_played() -> None:
+    busy: list[bool] = []
+    orchestrator = FakeOrchestrator(repeat=speech("请介绍自己。"), replies=[[], [EndedEvent()]])
+    orchestrator.state = object()  # type: ignore[assignment]
+    driver, speaker, _ = make(orchestrator, tick_s=5, on_busy=busy.append)
+    task = asyncio.create_task(driver.run())
+    await asyncio.sleep(0)
+    driver.command("repeat")
+    driver.user_turn("我想先问一下", 0, 10)  # 第一段回应还没播完就来了下一轮
+    await asyncio.sleep(0.01)
+    assert busy == [True, True]  # 续面开场的重复不算
+    speaker.sinks[-1].playout.finish()
+    # 旧回应播完时第二轮已经开始：只清一次；第二轮什么都没说，跟着上一段播完清掉
+    assert busy == [True, True, False]
+    driver.user_turn("好了", 20, 30)
+    assert await task is True
+    assert busy == [True, True, False, True]  # 面试结束不再清

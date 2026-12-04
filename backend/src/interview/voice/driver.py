@@ -14,6 +14,9 @@
 - 打断（PR-31）：一段回答（过渡语 + 正文）里任何一段播放被候选人打断，就打断后面排队的、
   不再推新句子；处理下一件事之前，把实际播出的文字交给编排器截断这一轮面试官发言。
   开场声明不可打断。
+- 前端（PR-32）：控制命令（暂停、继续、重复、跳过、结束）和候选人的回答进同一个收件箱，按顺序处理。
+  编排器的阶段事件经 on_event 转出（开始和续面时先补发一次当前快照）；on_busy 告诉语音层
+  “正在处理上一轮或命令”：交给编排器时为 True，这次回应的最后一段播完为 False。
 """
 
 from __future__ import annotations
@@ -34,6 +37,7 @@ from interview.domain.orchestrator_events import (
     InterviewerDone,
     InterviewerSentence,
     OrchestratorEvent,
+    StageEvent,
 )
 from interview.domain.state_machine import InterviewState
 
@@ -109,6 +113,8 @@ class Orchestrator(Protocol):
 
     async def truncate_interviewer_turn(self, spoken: str) -> None: ...
 
+    def snapshot(self) -> list[OrchestratorEvent]: ...
+
     async def checkpoint(self) -> None: ...
 
     async def aclose(self) -> None: ...
@@ -135,6 +141,11 @@ class _UserTurn:
     end_ms: int
 
 
+@dataclass(frozen=True, slots=True)
+class _Command:
+    name: CommandName
+
+
 class VoiceDriver:
     def __init__(
         self,
@@ -145,6 +156,8 @@ class VoiceDriver:
         language: Language,
         tick_interval_s: float = 1.0,
         on_state: Callable[[InterviewState | None], None] | None = None,
+        on_event: Callable[[OrchestratorEvent], None] | None = None,
+        on_busy: Callable[[bool], None] | None = None,
     ) -> None:
         self._orchestrator = orchestrator
         self._speaker = speaker
@@ -152,7 +165,10 @@ class VoiceDriver:
         self._language = language
         self._tick_interval_s = tick_interval_s
         self._on_state = on_state  # 每段事件转发完回调，语音层据此调轮次参数（PR-30）
-        self._inbox: asyncio.Queue[_UserTurn] = asyncio.Queue()
+        self._on_event = on_event
+        self._on_busy = on_busy
+        self._busy_round = 0  # 第几次交给编排器；旧回应播完时不清掉新一轮的“处理中”
+        self._inbox: asyncio.Queue[_UserTurn | _Command] = asyncio.Queue()
         self._sink: SentenceSink | None = None
         self._last: Playout | None = None
         self._reply: list[Playout] = []  # 当前这段回答的各段播放（过渡语、正文）
@@ -161,6 +177,9 @@ class VoiceDriver:
 
     def user_turn(self, text: str, start_ms: int, end_ms: int) -> None:
         self._inbox.put_nowait(_UserTurn(text, start_ms, max(start_ms, end_ms)))
+
+    def command(self, name: CommandName) -> None:
+        self._inbox.put_nowait(_Command(name))
 
     async def run(self) -> bool:
         """跑到面试结束返回 True；被取消时抛 CancelledError。两种情况都会存档并释放编排器。"""
@@ -174,18 +193,27 @@ class VoiceDriver:
                 events = orchestrator.on_command("repeat", self._clock.now_ms())
             if await self._forward(events):
                 return await self._finish()
+            for event in orchestrator.snapshot():
+                self._emit(event)  # 续面时编排器不会再发阶段事件
             while True:
                 try:
-                    turn = await asyncio.wait_for(self._inbox.get(), self._tick_interval_s)
+                    item = await asyncio.wait_for(self._inbox.get(), self._tick_interval_s)
                 except TimeoutError:
                     _raise_if_cancelling()
                     await self._settle_cut()
                     events = orchestrator.on_tick(self._clock.now_ms())
+                    if await self._forward(events):
+                        return await self._finish()
+                    continue
+                await self._settle_cut()
+                self._set_busy()
+                if isinstance(item, _Command):
+                    events = orchestrator.on_command(item.name, self._clock.now_ms())
                 else:
-                    await self._settle_cut()
-                    events = orchestrator.on_user_turn(turn.text, turn.start_ms, turn.end_ms)
+                    events = orchestrator.on_user_turn(item.text, item.start_ms, item.end_ms)
                 if await self._forward(events):
                     return await self._finish()
+                self._release_busy()
         finally:
             self._close_sink()
             try:
@@ -223,9 +251,35 @@ class VoiceDriver:
                     case EndedEvent():
                         self._close_sink()
                         return True
+                    case StageEvent():
+                        self._emit(event)
                     case _:
                         pass
         return False
+
+    def _emit(self, event: OrchestratorEvent) -> None:
+        if self._on_event is not None:
+            self._on_event(event)
+
+    def _set_busy(self) -> None:
+        self._busy_round += 1
+        if self._on_busy is not None:
+            self._on_busy(True)
+
+    def _release_busy(self) -> None:
+        """这次回应的最后一段播完再清（没说话就立即清），免得开口前闪一下“在听”。"""
+        on_busy, round_ = self._on_busy, self._busy_round
+        if on_busy is None:
+            return
+
+        def release(_: Playout | None = None) -> None:
+            if round_ == self._busy_round:
+                on_busy(False)
+
+        if self._last is None:
+            release()
+        else:
+            self._last.on_done(release)
 
     def _start_reply(self) -> None:
         if self._new_reply:
