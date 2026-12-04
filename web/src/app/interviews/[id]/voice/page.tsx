@@ -1,9 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
+import { useEffect } from "react";
 import { ErrorNotice } from "@/components/ErrorNotice";
-import { buttonDanger, buttonPrimary, buttonSecondary } from "@/lib/styles";
+import { InterviewPanel } from "@/components/voice/InterviewPanel";
+import { buttonPrimary, buttonSecondary } from "@/lib/styles";
 import { useMicLevel } from "@/lib/voice/useMicLevel";
 import { useVoiceRoom, type VoicePhase } from "@/lib/voice/useVoiceRoom";
 
@@ -47,6 +49,24 @@ function VoiceRoom({ id }: { id: string }) {
   const inRoom = room.phase === "connected" || room.phase === "reconnecting";
   const busy = room.phase === "joining";
   const live = room.phase === "connected";
+  const router = useRouter();
+  const ended = room.session.ended;
+  const report = `/interviews/${encodeURIComponent(id)}/report`;
+  const guarded = inRoom && !ended; // 面试进行中：离开页面要确认
+
+  useEffect(() => {
+    if (ended) router.replace(report);
+  }, [ended, report, router]);
+
+  useEffect(() => {
+    if (!guarded) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [guarded]);
+
+  const confirmLeave = () =>
+    !guarded || window.confirm("面试还在进行，确定离开吗？");
 
   return (
     <section className="flex min-w-0 flex-col gap-10">
@@ -94,28 +114,24 @@ function VoiceRoom({ id }: { id: string }) {
           </div>
         ))}
 
-      {inRoom ? (
-        <div className="flex flex-col items-center gap-8 border-y border-line py-14 text-center">
-          <div className="relative flex size-32 items-center justify-center" aria-hidden="true">
-            <span className="absolute inset-0 rounded-full border border-accent/40 motion-safe:animate-pulse-ring" />
-            <span className="size-20 rounded-full bg-accent" />
-          </div>
-          <div>
-            <p className="font-serif text-2xl text-ink">
-              {room.peers > 0 ? "面试进行中" : "面试官马上就到"}
-            </p>
-            <p className="mt-2 text-sm text-muted">
-              没听清可以直接说“请再说一遍”；想一想时说“我想一下”，说完了可以说“我说完了”。
-            </p>
-          </div>
-          <div className="flex w-full max-w-xs flex-col gap-2">
-            <LevelMeter level={level} />
-            <span className="text-xs text-faint">你的麦克风</span>
-          </div>
-          <button className={buttonDanger} onClick={() => void room.leave()}>
-            离开面试
-          </button>
-        </div>
+      {ended ? (
+        <p className="border-l-2 border-accent pl-3 text-sm text-accent-ink" role="status">
+          面试已结束，正在生成报告…
+        </p>
+      ) : inRoom ? (
+        <InterviewPanel
+          session={room.session}
+          connected={live}
+          level={<LevelMeter level={room.muted ? 0 : level} />}
+          muted={room.muted}
+          pending={room.pending}
+          commandError={room.commandError}
+          onCommand={(name) => void room.command(name)}
+          onToggleMute={() => void room.toggleMute()}
+          onLeave={() => {
+            if (confirmLeave()) void room.leave();
+          }}
+        />
       ) : (
         <div className="flex flex-col gap-10">
           <ul className="grid grid-cols-1 gap-x-10 border-t border-line sm:grid-cols-2">
@@ -183,6 +199,9 @@ function VoiceRoom({ id }: { id: string }) {
         <Link
           className="ml-1 text-accent underline-offset-4 hover:underline"
           href={`/interviews/${encodeURIComponent(id)}/text`}
+          onClick={(event) => {
+            if (!confirmLeave()) event.preventDefault();
+          }}
         >
           改用文字面试
         </Link>

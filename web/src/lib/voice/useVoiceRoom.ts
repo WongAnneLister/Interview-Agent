@@ -9,8 +9,20 @@ import {
   type LocalAudioTrack,
   type RemoteTrack,
 } from "livekit-client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { createVoiceSession } from "../api/client";
+import {
+  COMMAND_METHOD,
+  EVENTS_TOPIC,
+  FINAL_ATTRIBUTE,
+  SEGMENT_ATTRIBUTE,
+  TRANSCRIPTION_TOPIC,
+  captionSpeaker,
+  initialVoiceSession,
+  parseVoiceEvent,
+  reduceVoice,
+  type VoiceCommandName,
+} from "./events";
 import { classifyVoiceError, concreteInputId, failure, type VoiceFailure } from "./media";
 
 export type VoicePhase =
@@ -57,6 +69,10 @@ export function useVoiceRoom(id: string) {
   const [mic, setMic] = useState<LocalAudioTrack | null>(null);
   const [canPlayAudio, setCanPlayAudio] = useState(true);
   const [peers, setPeers] = useState(0);
+  const [session, dispatch] = useReducer(reduceVoice, initialVoiceSession);
+  const [muted, setMuted] = useState(false);
+  const [commandError, setCommandError] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
   const room = useRef<Room | null>(null);
   const micRef = useRef<LocalAudioTrack | null>(null);
   const generation = useRef(0); // 卸载或离开后，进行中的 join 不再改状态
@@ -77,6 +93,14 @@ export function useVoiceRoom(id: string) {
   }, []);
 
   useEffect(() => () => void teardown(), [teardown]);
+
+  // 阶段倒计时在本地走，服务端只在阶段变化时校准
+  const counting = phase === "connected" && !session.ended;
+  useEffect(() => {
+    if (!counting) return;
+    const timer = window.setInterval(() => dispatch({ type: "tick" }), 1000);
+    return () => window.clearInterval(timer);
+  }, [counting]);
 
   const acquireMic = useCallback(async (): Promise<LocalAudioTrack> => {
     if (micRef.current) return micRef.current;
@@ -121,11 +145,42 @@ export function useVoiceRoom(id: string) {
     const token = ++generation.current;
     const stale = () => token !== generation.current;
     setError(null);
+    setCommandError(null);
+    setMuted(false);
+    dispatch({ type: "reset" });
     setPhase("joining");
     const next = new Room({ audioCaptureDefaults: CAPTURE });
+    next.registerTextStreamHandler(EVENTS_TOPIC, (reader) => {
+      void reader.readAll().then((raw) => {
+        const event = parseVoiceEvent(raw);
+        if (event && !stale()) dispatch({ type: "event", event });
+      });
+    });
+    next.registerTextStreamHandler(TRANSCRIPTION_TOPIC, (reader, sender) => {
+      const attributes = reader.info.attributes;
+      const segment = attributes?.[SEGMENT_ATTRIBUTE] ?? reader.info.id;
+      const speaker = captionSpeaker(sender.identity, attributes, {
+        identity: next.localParticipant.identity,
+        micTrackSid: next.localParticipant.getTrackPublication(Track.Source.Microphone)?.trackSid,
+      });
+      void (async () => {
+        let text = "";
+        try {
+          for await (const chunk of reader) {
+            text += chunk;
+            if (!stale()) dispatch({ type: "caption", caption: { id: segment, speaker, text, final: false } });
+          }
+        } catch {
+          return; // 发送方中途断开：保留已收到的部分
+        }
+        // 面试官的一段字幕流结束即说完；候选人的中间结果各自成流，看 final 标记
+        const final = speaker === "interviewer" || attributes?.[FINAL_ATTRIBUTE] === "true";
+        if (!stale()) dispatch({ type: "caption", caption: { id: segment, speaker, text, final } });
+      })();
+    });
     try {
       const track = await acquireMic();
-      const session = await createVoiceSession(id);
+      const issued = await createVoiceSession(id);
       if (stale()) return;
       next
         .on(RoomEvent.ConnectionStateChanged, (state) => {
@@ -157,7 +212,7 @@ export function useVoiceRoom(id: string) {
           remote.detach().forEach((element) => element.remove());
         });
       room.current = next;
-      await next.connect(session.url, session.token);
+      await next.connect(issued.url, issued.token);
       if (stale()) return;
       await next.localParticipant.publishTrack(track, {
         source: Track.Source.Microphone,
@@ -174,6 +229,39 @@ export function useVoiceRoom(id: string) {
       fail(cause);
     }
   }, [acquireMic, fail, id, releaseMic]);
+
+  // 控制命令经 RPC 发给面试官（agent）；面试官排队处理，回应会通过事件和语音体现
+  const command = useCallback(async (name: VoiceCommandName) => {
+    const current = room.current;
+    const agent = current
+      ? [...current.remoteParticipants.values()].find((participant) => participant.isAgent)
+      : undefined;
+    if (!current || !agent) {
+      setCommandError("面试官还没进入房间，稍后再试。");
+      return;
+    }
+    setPending(true);
+    setCommandError(null);
+    try {
+      await current.localParticipant.performRpc({
+        destinationIdentity: agent.identity,
+        method: COMMAND_METHOD,
+        payload: JSON.stringify({ command: name }),
+      });
+    } catch {
+      setCommandError("操作没有送达，请再试一次。");
+    } finally {
+      setPending(false);
+    }
+  }, []);
+
+  const toggleMute = useCallback(async () => {
+    const track = micRef.current;
+    if (!track) return;
+    if (track.isMuted) await track.unmute();
+    else await track.mute();
+    setMuted(track.isMuted);
+  }, []);
 
   const leave = useCallback(async () => {
     await teardown();
@@ -194,6 +282,12 @@ export function useVoiceRoom(id: string) {
     micTrack: mic?.mediaStreamTrack ?? null,
     canPlayAudio,
     peers,
+    session,
+    muted,
+    pending,
+    commandError,
+    command,
+    toggleMute,
     startCheck,
     stopCheck,
     join,
