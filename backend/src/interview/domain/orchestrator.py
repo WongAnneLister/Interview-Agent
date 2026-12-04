@@ -142,6 +142,11 @@ class InterviewOrchestrator:
         """当前状态机状态；还没 start() 时为空。"""
         return self._state
 
+    @property
+    def current_question(self) -> Question | None:
+        """当前题目；还没开始、或不在题目上（开场、收尾）时为空。语音界面显示用（PR-32）。"""
+        return None if self._plan is None or self._state is None else self._current_question()
+
     def _require(self) -> tuple[InterviewPlan, InterviewState]:
         if self._plan is None or self._state is None:
             raise RuntimeError("面试还没开始")

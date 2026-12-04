@@ -655,6 +655,21 @@ export interface components {
             /** Text */
             text: string;
         };
+        /**
+         * QuestionEvent
+         * @description 当前题目；开场、收尾等不在题目上时 question_id 和 text 为空。
+         */
+        QuestionEvent: {
+            /** Question Id */
+            question_id: string | null;
+            /** Text */
+            text: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "question";
+        };
         /** QuestionReview */
         QuestionReview: {
             /** Asked */
@@ -955,6 +970,13 @@ export interface components {
             /** Error Type */
             type: string;
         };
+        /** @enum {string} */
+        VoiceActivity: "listening" | "thinking" | "speaking" | "waiting" | "paused";
+        /** VoiceCommand */
+        VoiceCommand: {
+            command: components["schemas"]["CommandName"];
+        };
+        VoiceServerMessage: components["schemas"]["VoiceStateEvent"] | components["schemas"]["StageEvent"] | components["schemas"]["QuestionEvent"] | components["schemas"]["EndedEvent"];
         /** VoiceSessionOut */
         VoiceSessionOut: {
             /**
@@ -970,6 +992,15 @@ export interface components {
             token: string;
             /** Url */
             url: string;
+        };
+        /** VoiceStateEvent */
+        VoiceStateEvent: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "state";
+            value: components["schemas"]["VoiceActivity"];
         };
         /** WorkItem */
         WorkItem: {

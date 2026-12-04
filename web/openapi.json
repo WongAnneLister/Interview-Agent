@@ -907,6 +907,46 @@
         "title": "QuestionEdit",
         "type": "object"
       },
+      "QuestionEvent": {
+        "description": "当前题目；开场、收尾等不在题目上时 question_id 和 text 为空。",
+        "properties": {
+          "question_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Question Id"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          },
+          "type": {
+            "const": "question",
+            "default": "question",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "question_id",
+          "text"
+        ],
+        "title": "QuestionEvent",
+        "type": "object"
+      },
       "QuestionReview": {
         "properties": {
           "asked": {
@@ -1652,6 +1692,53 @@
         "title": "ValidationError",
         "type": "object"
       },
+      "VoiceActivity": {
+        "enum": [
+          "listening",
+          "thinking",
+          "speaking",
+          "waiting",
+          "paused"
+        ],
+        "type": "string"
+      },
+      "VoiceCommand": {
+        "properties": {
+          "command": {
+            "$ref": "#/components/schemas/CommandName"
+          }
+        },
+        "required": [
+          "command"
+        ],
+        "title": "VoiceCommand",
+        "type": "object"
+      },
+      "VoiceServerMessage": {
+        "discriminator": {
+          "mapping": {
+            "ended": "#/components/schemas/EndedEvent",
+            "question": "#/components/schemas/QuestionEvent",
+            "stage": "#/components/schemas/StageEvent",
+            "state": "#/components/schemas/VoiceStateEvent"
+          },
+          "propertyName": "type"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/VoiceStateEvent"
+          },
+          {
+            "$ref": "#/components/schemas/StageEvent"
+          },
+          {
+            "$ref": "#/components/schemas/QuestionEvent"
+          },
+          {
+            "$ref": "#/components/schemas/EndedEvent"
+          }
+        ]
+      },
       "VoiceSessionOut": {
         "properties": {
           "expires_at": {
@@ -1684,6 +1771,25 @@
           "expires_at"
         ],
         "title": "VoiceSessionOut",
+        "type": "object"
+      },
+      "VoiceStateEvent": {
+        "properties": {
+          "type": {
+            "const": "state",
+            "default": "state",
+            "title": "Type",
+            "type": "string"
+          },
+          "value": {
+            "$ref": "#/components/schemas/VoiceActivity"
+          }
+        },
+        "required": [
+          "type",
+          "value"
+        ],
+        "title": "VoiceStateEvent",
         "type": "object"
       },
       "WorkItem": {

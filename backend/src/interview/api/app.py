@@ -7,7 +7,8 @@
 - /healthz：进程存活；/readyz：检查数据库与 Redis，任一失败返回 503。两者都不需要用户。
 - CORS 只允许配置 WEB_ORIGINS 里的前端地址；为空时不允许任何跨域请求。
 - 业务路由都通过 deps.get_current_user_id 拿用户。
-- 文字面试 WebSocket 见 routes/text_ws.py，它的消息模型并入 OpenAPI 的 components。
+- 文字面试 WebSocket 见 routes/text_ws.py，语音数据通道见 voice/events.py，
+  消息模型都并入 OpenAPI 的 components。
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ from interview.api.routes.jd import router as jd_router
 from interview.api.routes.practice import router as practice_router
 from interview.api.routes.questions import router as questions_router
 from interview.api.routes.resumes import router as resumes_router
-from interview.api.routes.text_ws import openapi_schemas
+from interview.api.routes.text_ws import openapi_schemas as text_ws_schemas
 from interview.api.routes.text_ws import router as text_ws_router
 from interview.api.routes.voice import router as voice_router
 from interview.api.upload_limit import ResumeUploadGuard
@@ -39,6 +40,7 @@ from interview.observability.instrument import instrument_fastapi, instrument_ht
 from interview.observability.prometheus import mount_metrics
 from interview.observability.tracing import init_tracing, shutdown_tracing
 from interview.prompts.loader import get_prompt_library
+from interview.voice.events import openapi_schemas as voice_event_schemas
 
 log = structlog.get_logger("interview.api")
 
@@ -98,7 +100,7 @@ def create_app(
     app.include_router(practice_router)
     app.include_router(text_ws_router)
     app.include_router(voice_router)
-    app.extra_schemas = openapi_schemas()
+    app.extra_schemas = {**text_ws_schemas(), **voice_event_schemas()}
     mount_metrics(app, enabled=observability)
     instrument_fastapi(app, enabled=observability)
     return app
