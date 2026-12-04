@@ -75,6 +75,8 @@ class TurnSettings(BaseSettings):
     interruption_enabled: bool = True
     interruption_min_duration_s: float = Field(default=0.6, gt=0, le=5)
     interruption_min_words: int = Field(default=2, ge=0, le=10)
+    # 抢话判定（PR-33）：面试官开口后这么久内候选人开口并打断，算面试官抢了话
+    overlap_window_s: float = Field(default=2.0, gt=0, le=10)
     detector_enabled: bool = True  # 轮次检测模型（约 400 MB，make download-models）
     keywords_file: Path = DEFAULT_TURN_KEYWORDS_FILE  # “我想一下 / 我说完了”词表
 

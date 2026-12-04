@@ -339,7 +339,7 @@ class Report(UserOwned, Base):
 
 
 class TurnMetric(UserOwned, Base):
-    """每轮的语音时序指标（毫秒），缺失的环节为空。"""
+    """每轮的语音时序指标（毫秒），缺失的环节为空；turn_id 是面试官回应的那一轮。"""
 
     __tablename__ = "turn_metrics"
     __table_args__ = (_interview_fk(),)
@@ -356,6 +356,8 @@ class TurnMetric(UserOwned, Base):
     tts_ttfb_ms: Mapped[int | None]
     e2e_ms: Mapped[int | None]
     barge_in: Mapped[bool] = mapped_column(default=False, server_default="false")
+    # 抢话：候选人没说完面试官就开口，随即被打断（PR-33，判定见 voice/turn_metrics.py）
+    overlap: Mapped[bool] = mapped_column(default=False, server_default="false")
     created_at: Mapped[datetime] = _created_at()
 
 
