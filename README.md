@@ -142,6 +142,7 @@ make web-dev   # 前端，在计划页点“开始语音面试”
 
 - 需要 `.env` 里的百炼识别、合成配置（`STT_*`、`TTS_*`、`BAILIAN_API_KEY`）。
 - 语音页（PR-32）：显示面试官状态（在听 / 思考 / 说话 / 等你想 / 暂停）、阶段和倒计时、实时字幕（可关）、当前题目（默认不显示，可打开）；可以静音、再说一遍、跳过、暂停 / 继续、结束。命令在面试官说完当前这段话后处理。
+- 每轮指标（PR-33）：每轮记录判定说完、识别、前台首 token、合成首包、端到端五个耗时和是否打断 / 抢话，写进 `turn_metrics` 表，并在 `127.0.0.1:9465/metrics` 导出给 Prometheus。`make metrics id=<面试ID>`（或 `since=YYYY-MM-DD [until=...]`）输出各环节 P50 / P95、打断率、抢话率和每轮 / 每分钟成本；Grafana 的“语音面试”看板显示同样的内容（`make vps-deploy` 会上传看板）。
 - 停止 worker：按一次 Ctrl+C 后不再接新面试，等进行中的面试结束再退出（最长 `LIVEKIT_DRAIN_TIMEOUT_S` 秒）；再按一次强制退出。
 - 轮次策略（PR-30）：面试官问确认类短问题时停顿 0.6 秒就算说完，开放回答 1.2 秒（轮次检测认为没说完时最多等 3 秒），都在 `.env` 的 `TURN_*` 里调。面试官说话时可以直接打断（PR-31，至少说 0.6 秒、2 个字或词才算，“嗯”“对”这类应答词不打断，`TURN_INTERRUPTION_*`）。说“我想一下”面试官会安静等待（`TURN_THINK_TIMEOUT_S`），说“我说完了 / 就这些”立即接话；词表在 `backend/config/turn_keywords.yaml`。轮次检测用本机的小模型（随依赖安装，不用下载，音频不出本机，见 challenges C34）。worker 日志里的 `turn_policy_applied`、`voice_turn_committed`、`voice_reply_started` 用来调参。
 

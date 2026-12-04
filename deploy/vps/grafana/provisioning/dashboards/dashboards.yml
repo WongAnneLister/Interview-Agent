@@ -1,0 +1,13 @@
+# 从这个目录加载看板 JSON（PR-33 语音看板 voice.json）。看板以文件为准：
+# 在网页上改了可以导出 JSON 覆盖这里的文件，否则重新部署后会被文件里的版本替换。
+apiVersion: 1
+
+providers:
+  - name: interview
+    folder: 面试练习室
+    type: file
+    disableDeletion: true
+    allowUiUpdates: true
+    updateIntervalSeconds: 60
+    options:
+      path: /etc/grafana/provisioning/dashboards
