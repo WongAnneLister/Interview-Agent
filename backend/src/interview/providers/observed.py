@@ -68,6 +68,11 @@ DEFAULT_USAGE_ROLES: Mapping[Slot, UsageRole] = {
 
 
 _is_retry: ContextVar[bool] = ContextVar("provider_call_is_retry", default=False)
+# 流式调用结束时把首包耗时（毫秒）交给它（PR-33 语音每轮指标收前台模型首 token）。
+# 在语音 driver 的任务里设置，编排器在其中发起（含其中创建的任务）的调用都看得到
+first_latency_listener: ContextVar[Callable[[UsageRole, float], None] | None] = ContextVar(
+    "provider_first_latency_listener", default=None
+)
 _eval_mode: ContextVar[bool] = ContextVar("provider_call_eval_mode", default=False)
 
 
@@ -273,8 +278,12 @@ class ObservedStream[T, U: LLMUsage | STTUsage | TTSUsage]:
             target = current.span
             if cancelled:
                 target.set_attribute("cancelled", True)
-            if self._inner.first_latency_ms is not None:
-                target.set_attribute("first_latency_ms", self._inner.first_latency_ms)
+            first_ms = self._inner.first_latency_ms
+            if first_ms is not None:
+                target.set_attribute("first_latency_ms", first_ms)
+                listener = first_latency_listener.get()
+                if listener is not None:
+                    listener(self._observer.role, first_ms)
             self._annotate(target, "".join(self._parts), self._first_at)
             usage = self._inner.usage
             if usage is not None:

@@ -15,8 +15,9 @@
   不再推新句子；处理下一件事之前，把实际播出的文字交给编排器截断这一轮面试官发言。
   开场声明不可打断。
 - 前端（PR-32）：控制命令（暂停、继续、重复、跳过、结束）和候选人的回答进同一个收件箱，按顺序处理。
-  编排器的阶段事件经 on_event 转出（开始和续面时先补发一次当前快照）；on_busy 告诉语音层
-  “正在处理上一轮或命令”：交给编排器时为 True，这次回应的最后一段播完为 False。
+  编排器的阶段事件和面试官一轮说完（InterviewerDone，带 turn_id）经 on_event 转出
+  （开始和续面时先补发一次当前快照）；on_interrupted 在一段回答被打断时调用（PR-33 指标）；
+  on_busy 告诉语音层“正在处理上一轮或命令”：交给编排器时为 True，这次回应的最后一段播完为 False。
 """
 
 from __future__ import annotations
@@ -158,6 +159,7 @@ class VoiceDriver:
         on_state: Callable[[InterviewState | None], None] | None = None,
         on_event: Callable[[OrchestratorEvent], None] | None = None,
         on_busy: Callable[[bool], None] | None = None,
+        on_interrupted: Callable[[], None] | None = None,
     ) -> None:
         self._orchestrator = orchestrator
         self._speaker = speaker
@@ -167,6 +169,7 @@ class VoiceDriver:
         self._on_state = on_state  # 每段事件转发完回调，语音层据此调轮次参数（PR-30）
         self._on_event = on_event
         self._on_busy = on_busy
+        self._on_interrupted = on_interrupted
         self._busy_round = 0  # 第几次交给编排器；旧回应播完时不清掉新一轮的“处理中”
         self._inbox: asyncio.Queue[_UserTurn | _Command] = asyncio.Queue()
         self._sink: SentenceSink | None = None
@@ -248,6 +251,7 @@ class VoiceDriver:
                         self._sink.push(event.text + " ")
                     case InterviewerDone():
                         self._close_sink()
+                        self._emit(event)
                     case EndedEvent():
                         self._close_sink()
                         return True
@@ -297,6 +301,8 @@ class VoiceDriver:
             return
         self._cut = True
         log.info("voice_interrupted", parts=len(self._reply))
+        if self._on_interrupted is not None:
+            self._on_interrupted()
         # 排在它后面的段落（还没播或刚开始）不再播；前面的已经播完，不动
         for other in self._reply[self._reply.index(playout) + 1 :]:
             other.interrupt()

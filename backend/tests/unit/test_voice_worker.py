@@ -9,23 +9,27 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from livekit import rtc
-from livekit.agents import llm
+from livekit.agents import llm, metrics
 from livekit.agents.inference import TurnDetector
 from pydantic import ValidationError
+from sqlalchemy.orm import Session
 from structlog.testing import capture_logs
 from test_api import make_settings
 
 from interview.config import TurnSettings
-from interview.db.models import Language
+from interview.db.models import Language, TurnMetric, UsageRole
 from interview.domain.state_machine import Directive, InterviewState, Phase
 from interview.domain.turn_intents import default_keywords
 from interview.voice.driver import SessionClock
 from interview.voice.events import VoiceStateEvent
 from interview.voice.session import DispatchMetadata
+from interview.voice.turn_metrics import TurnRecorder, TurnSample
 from interview.voice.turn_policy import Endpointing
 from interview.voice.worker import (
+    PROMETHEUS_MULTIPROC_DIR,
     EventChannel,
     InterviewAgent,
+    TurnMetricWriter,
     TurnTaker,
     _JobState,  # pyright: ignore[reportPrivateUsage]
     build_server,
@@ -74,6 +78,14 @@ def test_server_is_configured_from_settings(monkeypatch: pytest.MonkeyPatch) -> 
     assert server._session_end_timeout == 150  # 报告总时限 + 60 秒余量
     assert (server._num_idle_processes, server._drain_timeout) == (2, 1800)
     assert (server._ws_url, server._api_key, server._api_secret) == ("ws://x", "k", "s")
+    assert (server._host, server._prometheus_port) == ("127.0.0.1", None)  # 可观测性关闭时不暴露
+
+
+def test_worker_exports_prometheus_across_job_processes() -> None:
+    settings = make_settings(observability=True)
+    server: Any = build_server(settings)
+    assert server._prometheus_port == settings.metrics.worker_metrics_port
+    assert server._prometheus_multiproc_dir == str(PROMETHEUS_MULTIPROC_DIR)
 
 
 class FakeWall:
@@ -275,3 +287,104 @@ async def test_agent_reports_speaking_and_forwards_commands() -> None:
     assert [c.args for c in events.speaking.call_args_list] == [(True,), (False,)]
     assert agent.command("repeat") is True
     driver.command.assert_called_once_with("repeat")
+
+
+def tts_metrics(ttfb: float, *, cancelled: bool = False) -> Any:
+    return MagicMock(
+        metrics=metrics.TTSMetrics(
+            label="tts",
+            request_id="r",
+            timestamp=0.0,
+            ttfb=ttfb,
+            duration=1.0,
+            audio_duration=1.0,
+            cancelled=cancelled,
+            characters_count=4,
+            streamed=True,
+        )
+    )
+
+
+async def test_agent_feeds_the_turn_recorder() -> None:
+    agent, driver, wall = make_agent()
+    samples: list[TurnSample] = []
+    agent._recorder = TurnRecorder(samples.append)  # pyright: ignore[reportPrivateUsage]
+    stopped = MagicMock(old_state="speaking", new_state="listening", created_at=103.0)
+    agent._on_user_state(speaking(101.0))  # pyright: ignore[reportPrivateUsage]
+    agent._on_user_state(stopped)  # pyright: ignore[reportPrivateUsage]
+    wall.now = 104.0
+    answer = message("我做过支付系统。")
+    answer.metrics = {"end_of_turn_delay": 1.3, "transcription_delay": 0.4}
+    await agent.on_user_turn_completed(llm.ChatContext.empty(), answer)
+    agent._on_first_latency(UsageRole.EVAL, 2000)  # pyright: ignore[reportPrivateUsage]  # 评估不算
+    agent._on_first_latency(UsageRole.FRONT, 650)  # pyright: ignore[reportPrivateUsage]
+    agent._on_metrics(tts_metrics(0.2, cancelled=True))  # pyright: ignore[reportPrivateUsage]
+    agent._on_metrics(tts_metrics(0.3))  # pyright: ignore[reportPrivateUsage]
+    agent._on_metrics(MagicMock(metrics=object()))  # pyright: ignore[reportPrivateUsage]
+    agent._on_agent_state(MagicMock(new_state="speaking", created_at=105.0))  # pyright: ignore[reportPrivateUsage]
+    agent._on_user_state(speaking(105.5))  # pyright: ignore[reportPrivateUsage]  # 面试官说话时插话
+    agent._recorder.interrupted()  # pyright: ignore[reportPrivateUsage, reportOptionalMemberAccess]
+    driver.user_turn.assert_called_once()
+    await agent.stop()  # 会话结束交出最后一轮
+    assert samples == [
+        TurnSample(
+            eou_ms=1300,
+            stt_ms=400,
+            llm_ttft_ms=650,
+            tts_ttfb_ms=300,
+            e2e_ms=2000,
+            barge_in=True,
+            overlap=True,
+        )
+    ]
+
+
+class FakeSession:
+    def __init__(self, added: list[Any], *, fail: bool = False) -> None:
+        self.added = added
+        self.fail = fail
+        self.sync_session = Session()  # bind_user 只记在会话的 info 里
+
+    async def __aenter__(self) -> FakeSession:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        return None
+
+    def add(self, obj: Any) -> None:
+        self.added.append(obj)
+
+    async def commit(self) -> None:
+        if self.fail:
+            raise RuntimeError("db down")
+
+
+async def test_turn_metric_writer_writes_in_background_and_survives_failures() -> None:
+    added: list[Any] = []
+    interview = uuid.uuid4()
+    writer = TurnMetricWriter(
+        lambda: FakeSession(added),  # type: ignore[arg-type, return-value]
+        user_id=USER,
+        interview_id=interview,
+    )
+    with capture_logs() as logs:
+        writer.write(TurnSample(e2e_ms=1800, barge_in=True))
+        await writer.aclose()
+    [row] = added
+    assert isinstance(row, TurnMetric)
+    assert (row.interview_id, row.user_id, row.e2e_ms, row.barge_in) == (
+        interview,
+        USER,
+        1800,
+        True,
+    )
+    assert any(e["event"] == "voice_turn_metrics" and e["e2e_ms"] == 1800 for e in logs)
+    failing = TurnMetricWriter(
+        lambda: FakeSession([], fail=True),  # type: ignore[arg-type, return-value]
+        user_id=USER,
+        interview_id=interview,
+    )
+    with capture_logs() as logs:
+        failing.write(TurnSample())
+        await failing.aclose()
+    assert [e["event"] for e in logs][-1] == "voice_turn_metric_write_failed"

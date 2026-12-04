@@ -332,10 +332,10 @@ class CuttingOrchestrator(FakeOrchestrator):
         )
 
 
-async def run_cut(*, cut_transition: bool) -> tuple[CuttingOrchestrator, FakeSpeaker]:
+async def run_cut(*, cut_transition: bool, **hooks: Any) -> tuple[CuttingOrchestrator, FakeSpeaker]:
     orchestrator = CuttingOrchestrator(cut_transition=cut_transition)
     orchestrator.state = object()  # type: ignore[assignment]
-    driver, speaker, _ = make(orchestrator, tick_s=5)
+    driver, speaker, _ = make(orchestrator, tick_s=5, **hooks)
     orchestrator.speaker = speaker
     driver.user_turn("我做过支付系统。", 0, 100)
     driver.user_turn("等一下，我想补充一点", 200, 300)
@@ -344,7 +344,11 @@ async def run_cut(*, cut_transition: bool) -> tuple[CuttingOrchestrator, FakeSpe
 
 
 async def test_interrupted_reply_stops_and_keeps_only_what_was_spoken() -> None:
-    orchestrator, speaker = await run_cut(cut_transition=False)
+    cuts: list[None] = []
+    orchestrator, speaker = await run_cut(
+        cut_transition=False, on_interrupted=lambda: cuts.append(None)
+    )
+    assert len(cuts) == 1  # 一段回答只报一次（后面被连带停下的段落不算）
     # 被打断后生成出来的句子不再推给合成
     assert speaker.sinks[0].sentences == ["那我们聊聊缓存。 "]
     # 处理候选人下一轮之前，先把这一轮面试官发言截成实际播出的部分
@@ -397,9 +401,10 @@ async def test_stage_events_and_the_snapshot_go_to_the_frontend() -> None:
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    # 说话、状态事件语音层自己处理，只转阶段；开始后补发一次快照
+    # 说话、状态事件语音层自己处理，只转阶段和一轮说完；开始后补发一次快照
     assert relayed == [
         stage(Phase.OPENING, 60),
+        InterviewerDone(turn_id=TURN, text="你好。"),
         stage(Phase.OPENING, 59),
         StateEvent(value="listening"),
     ]

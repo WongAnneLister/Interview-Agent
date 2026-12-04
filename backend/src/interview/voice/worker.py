@@ -19,6 +19,11 @@
   候选人；面试结束先把 ended 发出去再关会话。控制命令走 RPC interview.command，只接受本场候选人，
   排进 driver 的收件箱。字幕用框架自带的 lk.transcription；框架的文字输入（lk.chat）关掉，
   候选人只能用语音回答。
+- 每轮指标（PR-33，口径见 voice/turn_metrics.py）：InterviewAgent 把转写交出、面试官开口、
+  候选人插话、合成首包（框架的 TTSMetrics）、前台模型首 token（observed 的
+  first_latency_listener）、面试官一轮的 turn_id 和打断交给 TurnRecorder；每轮导出 Prometheus
+  并在后台写 turn_metrics。任务跑在子进程里，Prometheus 用 LiveKit 的多进程模式汇总，
+  由主进程在 127.0.0.1:WORKER_METRICS_PORT 暴露（OBSERVABILITY_ENABLED=false 时不暴露）。
 - 优雅退出由 LiveKit CLI 完成（非 dev 模式）：收到停止信号后不再接新任务，
   最多等 drain_timeout_s 让进行中的面试结束。
 
@@ -29,9 +34,12 @@ livekit-agents 的 Agent / AgentSession 签名里有未指定类型参数的泛�
 from __future__ import annotations
 
 import asyncio
+import tempfile
 import time
+import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from pathlib import Path
 
 import structlog
 from livekit import rtc
@@ -42,10 +50,12 @@ from livekit.agents import (
     AgentStateChangedEvent,
     JobContext,
     JobProcess,
+    MetricsCollectedEvent,
     TurnHandlingOptions,
     UserInputTranscribedEvent,
     UserStateChangedEvent,
     llm,
+    metrics,
     room_io,
     utils,
 )
@@ -53,12 +63,20 @@ from livekit.agents.inference import TurnDetector
 from livekit.agents.voice import SpeechHandle
 from livekit.plugins import silero
 from pydantic import ValidationError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from interview.config import Settings, TurnSettings, get_settings
-from interview.db.models import UsageRole
+from interview.db.models import TurnMetric, UsageRole
+from interview.db.scope import bind_user
 from interview.db.session import create_engine, make_sessionmaker
 from interview.domain.orchestrator import InterviewOrchestrator
-from interview.domain.orchestrator_events import CommandName, WireEvent, orchestrator_config
+from interview.domain.orchestrator_events import (
+    CommandName,
+    InterviewerDone,
+    OrchestratorEvent,
+    WireEvent,
+    orchestrator_config,
+)
 from interview.domain.orchestrator_store import InterviewNotFound
 from interview.domain.report import ReportRunner, request_report
 from interview.domain.state_machine import InterviewState, Phase
@@ -70,7 +88,7 @@ from interview.domain.turn_intents import (
 )
 from interview.logging import configure_logging
 from interview.observability.tracing import init_tracing
-from interview.providers.observed import CallContext
+from interview.providers.observed import CallContext, first_latency_listener
 from interview.providers.registry import ProviderRegistry
 from interview.voice.driver import Playout, SentenceSink, SessionClock, Speaker, VoiceDriver
 from interview.voice.events import (
@@ -82,6 +100,7 @@ from interview.voice.events import (
 from interview.voice.session import DispatchMetadata, candidate_identity
 from interview.voice.stt_plugin import ProviderSTT
 from interview.voice.tts_plugin import ProviderTTS
+from interview.voice.turn_metrics import TurnRecorder, TurnSample, observe
 from interview.voice.turn_policy import Endpointing, classify, endpointing_for
 
 log = structlog.get_logger(__name__)
@@ -91,6 +110,52 @@ SESSION_END_MARGIN_S = 60
 # 发一条前端事件最多等多久（候选人已离开时不卡住）；收尾时最多等多久把排队的发完
 EVENT_SEND_TIMEOUT_S = 5.0
 EVENT_DRAIN_TIMEOUT_S = 10.0
+METRIC_WRITE_TIMEOUT_S = 10.0
+# 多进程 Prometheus 的数据目录；worker 启动时由 LiveKit 清空
+PROMETHEUS_MULTIPROC_DIR = Path(tempfile.gettempdir()) / "interview-worker-prometheus"
+
+
+class TurnMetricWriter:
+    """每轮指标：导出 Prometheus、记日志，并在后台写 turn_metrics；写库失败只记日志。"""
+
+    def __init__(
+        self,
+        sessionmaker: async_sessionmaker[AsyncSession],
+        *,
+        user_id: uuid.UUID,
+        interview_id: uuid.UUID,
+    ) -> None:
+        self._sessionmaker = sessionmaker
+        self._user_id = user_id
+        self._interview_id = interview_id
+        self._tasks: set[asyncio.Task[None]] = set()
+
+    def write(self, sample: TurnSample) -> None:
+        observe(sample)
+        log.info(
+            "voice_turn_metrics",
+            **{k: v for k, v in asdict(sample).items() if k != "turn_id"},
+        )
+        task = asyncio.create_task(self._insert(sample), name="voice_turn_metric")
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _insert(self, sample: TurnSample) -> None:
+        try:
+            async with asyncio.timeout(METRIC_WRITE_TIMEOUT_S), self._sessionmaker() as session:
+                bind_user(session.sync_session, self._user_id)
+                session.add(
+                    TurnMetric(
+                        interview_id=self._interview_id, user_id=self._user_id, **asdict(sample)
+                    )
+                )
+                await session.commit()
+        except Exception as exc:
+            log.warning("voice_turn_metric_write_failed", error=type(exc).__name__)
+
+    async def aclose(self) -> None:
+        if self._tasks:
+            await asyncio.wait(set(self._tasks), timeout=METRIC_WRITE_TIMEOUT_S)
 
 
 class EventChannel:
@@ -236,6 +301,7 @@ class InterviewAgent(Agent):
         turn: TurnSettings,
         keywords: TurnKeywords,
         events: VoiceEvents | None = None,
+        recorder: TurnRecorder | None = None,
     ) -> None:
         super().__init__(instructions="interview")  # pyright: ignore[reportUnknownMemberType]
         self._clock = clock
@@ -244,6 +310,7 @@ class InterviewAgent(Agent):
         self._turn = turn
         self._keywords = keywords
         self._events = events
+        self._recorder = recorder
         self._session: AgentSession[None] | None = None
         self._done_requested = False  # 本轮已经因为“我说完了”提前结束过
         self._driver: VoiceDriver | None = None
@@ -258,6 +325,7 @@ class InterviewAgent(Agent):
         session.on("user_state_changed", self._on_user_state)  # pyright: ignore[reportUnknownMemberType]
         session.on("agent_state_changed", self._on_agent_state)  # pyright: ignore[reportUnknownMemberType]
         session.on("user_input_transcribed", self._on_transcript)  # pyright: ignore[reportUnknownMemberType]
+        session.on("metrics_collected", self._on_metrics)  # pyright: ignore[reportUnknownMemberType]
         self._session = session
 
         def apply(endpointing: Endpointing) -> None:
@@ -281,6 +349,8 @@ class InterviewAgent(Agent):
         self._task = asyncio.create_task(self._drive(self._driver), name="voice_driver")
 
     async def _drive(self, driver: VoiceDriver) -> None:
+        # 只在这个任务里（编排器的调用都在其中发起）收前台模型的首 token
+        first_latency_listener.set(self._on_first_latency)
         if await driver.run():
             if self._events is not None:
                 self._events.ended()
@@ -294,7 +364,23 @@ class InterviewAgent(Agent):
         self._driver.command(name)
         return True
 
+    def _on_first_latency(self, role: UsageRole, ms: float) -> None:
+        if role is UsageRole.FRONT and self._recorder is not None:
+            self._recorder.first_token(ms)
+
+    def _on_metrics(self, event: MetricsCollectedEvent) -> None:
+        report = event.metrics
+        if (
+            isinstance(report, metrics.TTSMetrics)
+            and not report.cancelled
+            and report.ttfb >= 0
+            and self._recorder is not None
+        ):
+            self._recorder.tts_ttfb(report.ttfb)
+
     def _on_user_state(self, event: UserStateChangedEvent) -> None:
+        if event.new_state == "speaking" and self._agent_speaking and self._recorder is not None:
+            self._recorder.spoke_over(event.created_at)
         if event.new_state == "speaking" and self._speech_started_ms is None:
             self._speech_started_ms = self._clock.at(event.created_at)
             self._overlapped = self._agent_speaking
@@ -315,12 +401,15 @@ class InterviewAgent(Agent):
         if self._events is not None:
             self._events.speaking(self._agent_speaking)
         # 一轮的体感延迟：候选人停下 → 面试官开口（过渡语或正文），C8 / PR-33
-        if event.new_state == "speaking" and self._stopped_at is not None:
-            log.info(
-                "voice_reply_started",
-                since_user_stopped_ms=round((event.created_at - self._stopped_at) * 1000),
-            )
+        if event.new_state != "speaking":
+            return
+        since: float | None = None
+        if self._stopped_at is not None:
+            since = event.created_at - self._stopped_at
+            log.info("voice_reply_started", since_user_stopped_ms=round(since * 1000))
             self._stopped_at = None
+        if self._recorder is not None:
+            self._recorder.reply_started(at=event.created_at, since_user_stopped_s=since)
 
     async def on_user_turn_completed(
         self, turn_ctx: llm.ChatContext, new_message: llm.ChatMessage
@@ -336,6 +425,11 @@ class InterviewAgent(Agent):
             log.info("voice_backchannel_ignored")
             return
         end_ms = self._clock.now_ms()
+        if self._recorder is not None:
+            report = new_message.metrics
+            self._recorder.begin(
+                eou_s=report.get("end_of_turn_delay"), stt_s=report.get("transcription_delay")
+            )
         if self._stopped_at is not None:
             log.info(
                 "voice_turn_committed",
@@ -348,6 +442,8 @@ class InterviewAgent(Agent):
         """会话结束后调用：取消还在跑的 driver，等它存档（driver 的 finally）。"""
         if self._task is not None and not self._task.done():
             await utils.aio.cancel_and_wait(self._task)
+        if self._recorder is not None:
+            self._recorder.flush()  # 最后一轮
 
 
 def turn_handling(settings: Settings) -> TurnHandlingOptions:
@@ -400,10 +496,12 @@ class _JobState:
 
     agent: InterviewAgent | None
     reports: ReportRunner
+    metrics: TurnMetricWriter | None = None
 
 
 def build_server(settings: Settings) -> AgentServer:
     livekit = settings.livekit
+    exported = settings.observability.enabled
     server = AgentServer(
         ws_url=livekit.url,
         api_key=livekit.api_key.get_secret_value(),
@@ -412,6 +510,9 @@ def build_server(settings: Settings) -> AgentServer:
         num_idle_processes=livekit.worker_idle_processes,
         drain_timeout=livekit.drain_timeout_s,
         session_end_timeout=settings.report.total_timeout_s + SESSION_END_MARGIN_S,
+        host="127.0.0.1",  # 健康检查和 /metrics 只给本机（VPS 上的 Prometheus 经隧道来抓）
+        prometheus_port=settings.metrics.worker_metrics_port if exported else None,
+        prometheus_multiproc_dir=str(PROMETHEUS_MULTIPROC_DIR) if exported else None,
     )
     server.rtc_session(entrypoint, agent_name=livekit.agent_name, on_session_end=on_session_end)
     return server
@@ -432,6 +533,8 @@ async def on_session_end(ctx: JobContext) -> None:
         return
     if job.agent is not None:
         await job.agent.stop()
+    if job.metrics is not None:
+        await job.metrics.aclose()
     await job.reports.aclose()  # 面试结束时启动的报告：等它写完（最长 REPORT_TOTAL_TIMEOUT_S）
 
 
@@ -501,6 +604,15 @@ async def entrypoint(ctx: JobContext) -> None:
     channel = EventChannel.for_room(ctx.room)
     ctx.add_shutdown_callback(channel.aclose)
     events = VoiceEvents(channel.send, lambda: orchestrator.current_question)
+    job.metrics = TurnMetricWriter(
+        sessionmaker, user_id=meta.user_id, interview_id=meta.interview_id
+    )
+    recorder = TurnRecorder(job.metrics.write, overlap_window_s=settings.turn.overlap_window_s)
+
+    def relay(event: OrchestratorEvent) -> None:
+        events.relay(event)
+        if isinstance(event, InterviewerDone):
+            recorder.interviewer_turn(event.turn_id)
 
     async def hang_up() -> None:
         await channel.aclose()  # ended 发出去再关房间，前端据此去报告页
@@ -516,13 +628,15 @@ async def entrypoint(ctx: JobContext) -> None:
             language=meta.language,
             tick_interval_s=settings.app.ws_tick_interval_s,
             on_state=on_state,
-            on_event=events.relay,
+            on_event=relay,
             on_busy=events.busy,
+            on_interrupted=recorder.interrupted,
         ),
         on_ended=hang_up,
         turn=settings.turn,
         keywords=load_keywords(settings.turn.keywords_file),
         events=events,
+        recorder=recorder,
     )
     job.agent = agent
     ctx.room.local_participant.register_rpc_method(

@@ -45,7 +45,12 @@ from interview.providers.base import (
     RateLimited,
 )
 from interview.providers.fake import FakeLLM, FakeSTT, FakeTTS
-from interview.providers.observed import ObservedLLM, eval_mode, marked_retry
+from interview.providers.observed import (
+    ObservedLLM,
+    eval_mode,
+    first_latency_listener,
+    marked_retry,
+)
 from interview.providers.registry import (
     CallContext,
     ProviderFactories,
@@ -541,3 +546,19 @@ async def test_flush_timeout_cancels_unfinished_writes(store: list[UsageEvent]) 
         assert await usage_module.flush_usage(timeout_s=0.05) == 1
     assert store == [] and usage_module.pending_writes() == 0
     assert any(entry["event"] == "usage_flush_timeout" for entry in logs)
+
+
+async def test_stream_first_latency_goes_to_the_listener(store: list[UsageEvent]) -> None:
+    seen: list[tuple[UsageRole, float]] = []
+    llm = make_registry(store).llm("llm_front", ctx())
+    token = first_latency_listener.set(lambda role, ms: seen.append((role, ms)))
+    try:
+        async with llm.stream_chat(MESSAGES, **GEN) as stream:
+            _ = [chunk async for chunk in stream]
+    finally:
+        first_latency_listener.reset(token)
+    assert [role for role, _ in seen] == [UsageRole.FRONT]
+    assert seen[0][1] >= 0
+    async with llm.stream_chat(MESSAGES, **GEN) as stream:  # 没设监听时什么都不做
+        _ = [chunk async for chunk in stream]
+    assert len(seen) == 1
