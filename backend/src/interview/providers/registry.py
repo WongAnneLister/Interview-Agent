@@ -32,6 +32,7 @@ from interview.config import (
 )
 from interview.observability import usage as usage_module
 from interview.observability.pricing import PriceTable
+from interview.observability.prometheus import counter
 from interview.providers.bailian_asr import BailianASR
 from interview.providers.bailian_tts import BailianTTS
 from interview.providers.bailian_tts_realtime import BailianTTSRealtime
@@ -68,6 +69,7 @@ __all__ = [
 LLMSlot = Literal["llm_front", "llm_eval", "llm_live_eval", "llm_report"]
 
 log = structlog.get_logger(__name__)
+_FAILOVERS = counter("llm_fallback", "大模型切到备用厂商的次数", ["slot"])
 
 
 class ProviderNotConfigured(ConfigError):
@@ -267,6 +269,7 @@ class ProviderRegistry:
 
 
 def _log_failover(slot: Slot, primary: LLMProvider, backup: LLMProvider, exc: Exception) -> None:
+    _FAILOVERS.labels(slot=slot).inc()
     log.warning(
         "llm_fallback",
         slot=slot,

@@ -11,6 +11,7 @@ from typing import Any, cast
 
 import pytest
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from prometheus_client import REGISTRY
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import Session
@@ -282,9 +283,12 @@ async def test_span_attributes_and_retry_usage(
         usage_in_background=False,
     )
     eval_llm = registry.llm("llm_eval", CallContext(user_id=uuid.uuid4()))
+    labels = {"prompt": "rate_answer", "outcome": "retried"}
+    before = REGISTRY.get_sample_value("interview_structured_output_total", labels) or 0
     with span("evaluate"):
         result = await generate_structured(eval_llm, rendered(library), Rating)
     assert result.retries == 1
+    assert REGISTRY.get_sample_value("interview_structured_output_total", labels) == before + 1
 
     spans = {s.name: s for s in exporter.get_finished_spans()}
     attrs = dict(spans["evaluate"].attributes or {})

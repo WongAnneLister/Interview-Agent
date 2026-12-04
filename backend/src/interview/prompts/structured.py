@@ -24,6 +24,7 @@ import structlog
 from opentelemetry import trace
 from pydantic import BaseModel, ValidationError
 
+from interview.observability.prometheus import counter
 from interview.observability.tracing import LF
 from interview.prompts.loader import RenderedPrompt
 from interview.providers.base import ChatMessage, LLMProvider, LLMResult
@@ -41,6 +42,8 @@ RETRY_INSTRUCTION = (
 _FENCE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL | re.IGNORECASE)
 
 log = structlog.get_logger(__name__)
+# 结构化输出的结果：first_try 一次通过、retried 重试后通过、failed 重试用尽（重试率看板用）
+_OUTCOMES = counter("structured_output", "结构化输出的结果", ["prompt", "outcome"])
 
 
 @dataclass(frozen=True)
@@ -218,8 +221,10 @@ async def generate_structured[T: BaseModel](
             ]
             continue
         current.set_attributes({"structured.retries": attempt, "structured.failed": False})
+        _OUTCOMES.labels(prompt=prompt.id, outcome="retried" if attempt else "first_try").inc()
         return StructuredResult(
             value, prompt.id, prompt.version, attempt, reply.provider, reply.model
         )
     current.set_attributes({"structured.retries": max_retries, "structured.failed": True})
+    _OUTCOMES.labels(prompt=prompt.id, outcome="failed").inc()
     raise StructuredOutputError(prompt.id, prompt.version, max_retries + 1, errors)

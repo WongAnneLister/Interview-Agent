@@ -15,6 +15,7 @@ from opentelemetry import trace
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
+from prometheus_client import REGISTRY
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import Session
 from structlog.testing import capture_logs
@@ -271,9 +272,12 @@ async def test_complete_fails_over_and_marks_usage(
     primary = FakeLLM("主", model="front-m", errors=[ProviderTimeout("超时")])
     backup = FakeLLM("备用回答", model="backup-m")
     llm = failover_registry(store, primary, backup).llm("llm_front", ctx())
+    labels = {"slot": "llm_front"}
+    before = REGISTRY.get_sample_value("interview_llm_fallback_total", labels) or 0
     with capture_logs() as logs:
         result = await llm.complete(MESSAGES, **GEN)
     assert result.text == "备用回答"
+    assert REGISTRY.get_sample_value("interview_llm_fallback_total", labels) == before + 1
     assert (result.provider, result.model) == ("fake", "backup-m")
     assert llm.model == "front-m"
     (event,) = [e for e in logs if e["event"] == "llm_fallback"]

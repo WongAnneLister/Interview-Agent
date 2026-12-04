@@ -5,7 +5,7 @@
 BACKEND := backend
 UV := uv run --directory $(BACKEND)
 
-.PHONY: help install fmt lint typecheck test check test-live hooks api worker obs-smoke migrate migration seed test-db cost backfill-resume-hashes backfill-job-titles hotwords benchmark recordings prompts-lock eval eval-quick \
+.PHONY: help install fmt lint typecheck test check test-live hooks api worker obs-smoke migrate migration seed test-db cost metrics backfill-resume-hashes backfill-job-titles hotwords benchmark recordings prompts-lock eval eval-quick \
 	vps-deploy vps-env vps-ps vps-logs obs-up obs-down tunnel check-env fetch-livekit livekit \
 	web-lint web-typecheck web-test web-build web-dev web-check web-deps gen-types
 
@@ -29,6 +29,7 @@ help:
 	@echo "seed       创建本地用户并把 id 写入 .env 的 DEFAULT_USER_ID（需要隧道，先 migrate）"
 	@echo "test-db    数据库集成测试：建临时库、跑迁移和测试、结束后删除（需要隧道）"
 	@echo "cost       一场面试的成本拆解：make cost id=<面试ID>（需要隧道）"
+	@echo "metrics    语音每轮耗时 P50/P95、打断率、抢话率、成本：make metrics id=<面试ID> 或 since=YYYY-MM-DD [until=...]（需要隧道）"
 	@echo "backfill-resume-hashes  给旧简历补文件指纹，列表去重（需要隧道，一次性）"
 	@echo "backfill-job-titles      给旧面试补岗位名，历史面试题按岗位分组（需要隧道，一次性，会调用模型）"
 	@echo "hotwords   从文本文件创建百炼热词表并打印 id：make hotwords file=words.txt prefix=xxx"
@@ -126,6 +127,10 @@ test-db:
 cost:
 	@test -n "$(id)" || { echo "用法：make cost id=<面试ID>"; exit 1; }
 	$(UV) python tools/cost_report.py $(id)
+
+metrics:
+	@test -n "$(id)$(since)" || { echo "用法：make metrics id=<面试ID> 或 make metrics since=YYYY-MM-DD [until=YYYY-MM-DD]"; exit 1; }
+	$(UV) python tools/metrics_summary.py $(if $(id),--id $(id)) $(if $(since),--since $(since)) $(if $(until),--until $(until))
 
 backfill-resume-hashes:
 	# 一次性：给加指纹之前上传的简历补上原件 SHA-256，列表里同一文件只显示一份
