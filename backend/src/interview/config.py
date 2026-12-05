@@ -72,7 +72,9 @@ class TurnSettings(BaseSettings):
     # 英文面试的开放回答：英语非母语的候选人边想边说，停顿 1.2 秒就被当成说完，
     # 首场真人英文面试 35% 的回合面试官插进来、一段回答被切成两段（C55）
     open_min_delay_en_s: float = Field(default=2.0, gt=0, le=10)
-    open_max_delay_en_s: float = Field(default=4.0, gt=0, le=20)
+    # 上限原为 4.0：首次语音评测里轮次模型常判“没说完”而等满 4 秒，
+    # 端到端 P50 4.5 秒（C56），降到 3.0
+    open_max_delay_en_s: float = Field(default=3.0, gt=0, le=20)
     think_timeout_s: float = Field(default=20.0, gt=0)  # 说“我想一下”后最多等多久再询问
     # 打断（PR-31）：面试官说话时候选人开口就停下。至少说这么久、识别出这么多词（中文按字）才算，
     # 单独一个“嗯”不打断；外放时如果回声误触发，可以先关掉
