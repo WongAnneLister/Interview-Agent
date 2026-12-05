@@ -162,6 +162,31 @@
 - **出题**：flash 的题偶尔一句问两件事（“handle marketplace API changes and ensure data consistency”），max 更常用 “Could you walk me through …” 这种好开口的问法。
 - **评测期间的隧道断开**：4 场同时开始时（出题走了缓存，没有错开）经 SSH 隧道到家里 WSL 的连接两次在 49 秒左右被对端重置；并发降到 2 后正常。
 
+## 第二场真人英文面试的识别（C55，2026-12-05，面试 6d395de8）
+
+从录音切出候选人的每段话，按实时节奏重新识别（等到最终结果），和面试中实际交给面试官的文字对比（摘录）：
+
+| 片段 | 面试中拿到（中间结果） | 重新识别（最终结果） |
+| --- | --- | --- |
+| 回答 “Are you ready?” | 你也 | yes. |
+| 没听清时 | Tellell me. | What? |
+| 自我介绍 | since general 2026 … GigaCore Technology | since January 2026 … Giga Crow Technology |
+| 讲 SKU 问题 | the system that called ot | auto system that is called OTTO auto |
+| 讲取舍的结尾 | … can't be a sink and. and | … can't be a sink and. Em parallel. |
+| 思考时的语气词 | 嗯ん うん。 | うーん。 うん。 |
+
+- worker 日志：25 段全部 `stt_final_wait_expired`（等 0.3 秒），打断率 35%（20 轮里 7 轮），端到端 P50 2.98 秒、P95 6.53 秒，这场 12 分钟 0.48 元（合成 49%、识别 34%）。
+
+**加上下文后重新识别同样的片段**（简历名字 + 计划名词 + 面试官上一句）：
+
+| 片段 | 不带上下文 | 带上下文 |
+| --- | --- | --- |
+| 公司名 | Giga Crow Technology | Giga Cloud Technology |
+| 开源项目 | Light L M M | Light LLM |
+| 消息队列 | B to B … Rabbit MQ | B2B … RabbitMQ |
+| 句尾杂音 | … OTTO auto. 温。 | … OTTO auto. When. |
+| 候选人姓名 | Wang Yingzhuo | Wang Yingzhuo（未改善） |
+
 ## 待办与待验证
 
 - [x] 核对识别参考文本、重跑识别并合并进 2026-10-17 报告（2026-10-17）。
