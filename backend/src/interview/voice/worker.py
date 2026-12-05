@@ -457,15 +457,16 @@ class InterviewAgent(Agent):
             self._recorder.flush()  # 最后一轮
 
 
-def turn_handling(settings: Settings) -> TurnHandlingOptions:
+def turn_handling(settings: Settings, language: str = "zh") -> TurnHandlingOptions:
     """会话开始时按开放回答的停顿参数（TURN_OPEN_*），之后由 TurnTaker 按题型切换。
 
     轮次检测用 livekit-agents 1.8.11 的音频模型 TurnDetector(version="v1-mini")：
     本机推理（livekit-local-inference 自带权重，不用下载），不连 LiveKit Cloud
     （"v1" 才走云端，会把候选人音频发出去），支持中英文。执行文档写的 MultilingualModel
     在这个版本已标为 deprecated。TURN_DETECTOR_ENABLED=false 时只靠静音判断。
+    英文面试用 TURN_OPEN_*_EN_S（C55）。
     """
-    turn = settings.turn
+    turn = settings.turn.for_language(language)
     options = TurnHandlingOptions(
         endpointing={"min_delay": turn.open_min_delay_s, "max_delay": turn.open_max_delay_s},
         # PR-31：短于 min_duration、少于 min_words 个词（中文按字）的插话不打断；
@@ -663,7 +664,7 @@ async def entrypoint(ctx: JobContext) -> None:
             on_interrupted=recorder.interrupted,
         ),
         on_ended=hang_up,
-        turn=settings.turn,
+        turn=settings.turn.for_language(meta.language.value),
         keywords=load_keywords(settings.turn.keywords_file),
         events=events,
         recorder=recorder,
@@ -674,7 +675,7 @@ async def entrypoint(ctx: JobContext) -> None:
         vad=ctx.proc.userdata["vad"],
         stt=stt,
         tts=tts,
-        turn_handling=turn_handling(settings),
+        turn_handling=turn_handling(settings, meta.language.value),
         # 口语规范化（speech_text）已经去掉 markdown；框架的 markdown 过滤在流式文本里会先压住片段
         tts_text_transforms=["filter_emoji"],
     )

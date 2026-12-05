@@ -69,6 +69,10 @@ class TurnSettings(BaseSettings):
     # 代价是轮次模型认为没说完时，超过 3 秒的停顿会被接话
     open_min_delay_s: float = Field(default=1.2, gt=0, le=10)
     open_max_delay_s: float = Field(default=3.0, gt=0, le=20)
+    # 英文面试的开放回答：英语非母语的候选人边想边说，停顿 1.2 秒就被当成说完，
+    # 首场真人英文面试 35% 的回合面试官插进来、一段回答被切成两段（C55）
+    open_min_delay_en_s: float = Field(default=2.0, gt=0, le=10)
+    open_max_delay_en_s: float = Field(default=4.0, gt=0, le=20)
     think_timeout_s: float = Field(default=20.0, gt=0)  # 说“我想一下”后最多等多久再询问
     # 打断（PR-31）：面试官说话时候选人开口就停下。至少说这么久、识别出这么多词（中文按字）才算，
     # 单独一个“嗯”不打断；外放时如果回声误触发，可以先关掉
@@ -86,7 +90,20 @@ class TurnSettings(BaseSettings):
             raise ValueError("TURN_SHORT_MAX_DELAY_S 不能小于 TURN_SHORT_MIN_DELAY_S")
         if self.open_max_delay_s < self.open_min_delay_s:
             raise ValueError("TURN_OPEN_MAX_DELAY_S 不能小于 TURN_OPEN_MIN_DELAY_S")
+        if self.open_max_delay_en_s < self.open_min_delay_en_s:
+            raise ValueError("TURN_OPEN_MAX_DELAY_EN_S 不能小于 TURN_OPEN_MIN_DELAY_EN_S")
         return self
+
+    def for_language(self, language: str) -> TurnSettings:
+        """英文面试换成英文的开放回答停顿参数，其余不变。"""
+        if language != "en":
+            return self
+        return self.model_copy(
+            update={
+                "open_min_delay_s": self.open_min_delay_en_s,
+                "open_max_delay_s": self.open_max_delay_en_s,
+            }
+        )
 
 
 class ReportSettings(BaseSettings):

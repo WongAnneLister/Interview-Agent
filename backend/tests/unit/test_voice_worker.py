@@ -180,6 +180,17 @@ def test_turn_handling_starts_open_with_local_turn_detector() -> None:
     assert "turn_detection" not in turn_handling(settings)
 
 
+def test_english_interviews_wait_longer_before_ending_an_open_answer() -> None:
+    # 英语非母语的候选人边想边说，中文的 1.2 秒在英文面试里会频繁插嘴（C55）
+    settings = make_settings()
+    assert turn_handling(settings, "en").get("endpointing") == {"min_delay": 2.0, "max_delay": 4.0}
+    assert turn_handling(settings, "zh").get("endpointing") == {"min_delay": 1.2, "max_delay": 3.0}
+    english = settings.turn.for_language("en")
+    taker = TurnTaker(english, lambda _e: None)
+    assert taker._current == Endpointing(2.0, 4.0)  # pyright: ignore[reportPrivateUsage]
+    assert english.short_min_delay_s == settings.turn.short_min_delay_s  # 短问题不变
+
+
 def test_turn_handling_enables_interruptions_with_thresholds() -> None:
     # PR-31：至少说 0.6 秒、识别出 2 个词（中文按字）才打断；没成句的插话之后接着说
     settings = make_settings()
