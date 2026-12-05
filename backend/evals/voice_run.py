@@ -376,7 +376,7 @@ async def run(argv: list[str] | None = None) -> int:
     md_path.write_text(render_markdown(run_id, results, cost_text), encoding="utf-8")
     payload = [asdict(r) for r in results]
     (RESULTS_DIR / f"voice_{run_id}.json").write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
     print(f"\n结果：{md_path}\n估算费用：{cost_text}")
     return 0 if results and all(r.completed for r in results) else 1
