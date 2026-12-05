@@ -29,6 +29,7 @@ from interview.domain.plan import (
     allocate_stages,
     apply_question_edits,
     build_context,
+    canonical_competency,
     check_questions,
     deep_dive_quota,
     generate_plan,
@@ -383,6 +384,31 @@ def test_trim_caps_two_questions_per_competency() -> None:
         MAX_QUESTIONS_PER_COMPETENCY
     )
     assert set(texts) == {"A1", "B1", "C1", "C2", "D1"}
+
+
+def test_competency_copied_with_its_description_is_mapped_to_the_name() -> None:
+    # 模型把输入里整行“名称：描述；考察要点：…”抄进 competency（2026-12-05 出题对比，C54）
+    _, _, ctx = context_for(30)
+    questions = [
+        draft_question(
+            Stage.RESUME_DEEP_DIVE,
+            "后端开发：负责订单系统；考察要点：一致性",
+            project="Ledger",
+            text="A1",
+        ),
+        draft_question(
+            Stage.RESUME_DEEP_DIVE, "系统设计 : 分布式", project="Northwind Labs", text="B1"
+        ),
+        draft_question(Stage.TECHNICAL, "数据库", text="C1"),
+        draft_question(Stage.TECHNICAL, "协作（跨团队）", text="D1"),
+    ]
+    draft = draft_with(questions, ctx)
+    assert [q.competency for q in draft.questions] == ["后端开发", "系统设计", "数据库", "协作"]
+
+
+def test_unknown_competency_is_still_rejected() -> None:
+    assert canonical_competency("后端开发能力", ["后端开发", "数据库"]) == "后端开发能力"
+    assert canonical_competency("前端：React", ["后端开发", "数据库"]) == "前端：React"
 
 
 def test_trim_keeps_first_question_of_each_competency_when_stage_is_full(

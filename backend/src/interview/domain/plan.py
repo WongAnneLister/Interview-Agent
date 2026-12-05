@@ -459,8 +459,32 @@ def _trim[Q: QuestionBody](questions: Sequence[Q], ctx: PlanContext) -> list[Q]:
     return trimmed
 
 
+_NAME_SEPARATORS = frozenset("：:；;，,（(—-|")
+
+
+def canonical_competency(value: str, names: Sequence[str]) -> str:
+    """模型常把输入里的整行“名称：描述；考察要点：…”抄进 competency，校验失败、整份重试
+    （2026-12-05 出题对比：qwen3.8-flash 关思考 4 场全失败，max 关思考一半失败，C54）。
+    以某个能力项名称开头、后面紧跟分隔符的，认作这个能力项；匹配不上的原样返回，照常报错。"""
+    if value in names:
+        return value
+    matches = [
+        name
+        for name in names
+        if value.startswith(name) and value[len(name) :].lstrip()[:1] in _NAME_SEPARATORS
+    ]
+    return max(matches, key=len) if matches else value
+
+
 def validate_and_trim[Q: QuestionBody](questions: Sequence[Q], ctx: PlanContext) -> list[Q]:
-    """生成时的校验：先拒绝明确错误，再裁剪，最后检查覆盖。"""
+    """生成时的校验：先把能力项名称归一，再拒绝明确错误、裁剪，最后检查覆盖。"""
+    names = list(ctx.covered)
+    questions = [
+        q
+        if q.competency in ctx.covered
+        else q.model_copy(update={"competency": canonical_competency(q.competency, names)})
+        for q in questions
+    ]
     _reject_invalid(questions, ctx)
     trimmed = _trim(questions, ctx)
     _ensure_coverage(trimmed, ctx)
