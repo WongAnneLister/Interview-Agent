@@ -109,6 +109,8 @@ class ProviderSTT(stt.STT[Never]):  # 没有自定义事件
         self._warmup: asyncio.Task[None] | None = None
         # 中间结果顶替最终结果后，晚到的最终结果交给它（语音层据此更正转写，C55）
         self.on_correction: Correction | None = None
+        # 每个识别任务开始时取一次上下文（专有名词 + 面试官刚问的问题，C55）
+        self.context: Callable[[], str | None] | None = None
         self._late: set[asyncio.Task[None]] = set()
 
     @property
@@ -326,6 +328,7 @@ class _Stream(stt.RecognizeStream):
                         sample_rate=SAMPLE_RATE,
                         language_hint=owner._language_hint,  # pyright: ignore[reportPrivateUsage]
                         hotword_list_id=owner._hotword_list_id,  # pyright: ignore[reportPrivateUsage]
+                        context=owner.context() if owner.context is not None else None,
                     )
                 )
                 # 另起一个任务读厂商事件放进队列：等最终结果超时只是不再等队列，不能取消读取，

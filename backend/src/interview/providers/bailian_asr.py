@@ -56,6 +56,19 @@ class _TaskState:
         return max([*self.durations, self.sent_seconds])
 
 
+# 上下文（C55）：run-task 的 payload.input.context，只有 fun-asr-realtime 支持；
+# 一轮 user 文字最多 400 字符，超出的从末尾截掉（https://help.aliyun.com/zh/model-studio/fun-asr-client-events）
+CONTEXT_MAX_CHARS = 400
+
+
+def context_input(context: str | None) -> dict[str, Any]:
+    """run-task 的 input：有上下文时带一条 user 消息，没有时是空对象（文档要求 input 必填）。"""
+    text = (context or "").strip()[:CONTEXT_MAX_CHARS]
+    if not text:
+        return {}
+    return {"context": [{"role": "user", "content": [{"type": "input_text", "text": text}]}]}
+
+
 class BailianASR:
     def __init__(
         self,
@@ -86,6 +99,7 @@ class BailianASR:
         sample_rate: int = 16000,
         language_hint: str | None = None,
         hotword_list_id: str | None = None,
+        context: str | None = None,
     ) -> STTStream:
         params: dict[str, Any] = {"format": "pcm", "sample_rate": sample_rate}
         params.update(self._extra_params)
@@ -93,9 +107,10 @@ class BailianASR:
             params["language_hints"] = [language_hint]
         if hotword_list_id:
             params["vocabulary_id"] = hotword_list_id
+        task_input = context_input(context)
         return GeneratorStream(
             lambda stream: self._ws.guarded(
-                self._run(stream, audio, params, _TaskState(sample_rate))
+                self._run(stream, audio, params, task_input, _TaskState(sample_rate))
             )
         )
 
@@ -110,6 +125,7 @@ class BailianASR:
         stream: GeneratorStream[STTEvent, STTUsage],
         audio: AsyncIterable[bytes],
         params: dict[str, Any],
+        task_input: dict[str, Any],
         state: _TaskState,
     ) -> AsyncGenerator[STTEvent]:
         task_id = uuid.uuid4().hex
@@ -121,7 +137,7 @@ class BailianASR:
                 "function": "recognition",
                 "model": self.model,
                 "parameters": params,
-                "input": {},
+                "input": task_input,
             },
         )
 

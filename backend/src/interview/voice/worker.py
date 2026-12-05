@@ -707,6 +707,7 @@ async def entrypoint(ctx: JobContext) -> None:
     )
     job.agent = agent
     stt.on_correction = agent.on_stt_correction
+    stt.context = orchestrator.asr_context
     session = AgentSession[None](
         vad=ctx.proc.userdata["vad"],
         stt=stt,

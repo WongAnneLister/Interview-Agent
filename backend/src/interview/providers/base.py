@@ -245,8 +245,12 @@ class STTProvider(Protocol):
         sample_rate: int = 16000,
         language_hint: str | None = None,
         hotword_list_id: str | None = None,
+        context: str | None = None,
     ) -> STTStream:
-        """边送音频边出识别事件；audio 结束即表示说话结束，剩余 final 事件随后输出。"""
+        """边送音频边出识别事件；audio 结束即表示说话结束，剩余 final 事件随后输出。
+
+        context：给识别模型的背景文字（专有名词、刚问的问题），帮助认对术语；不支持的厂商忽略。
+        """
         ...
 
     async def warmup(self) -> None:

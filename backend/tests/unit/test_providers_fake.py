@@ -98,7 +98,9 @@ async def test_stt_events_follow_audio_and_usage_is_seconds() -> None:
     assert [e async for e in stream] == events
     assert stream.usage == STTUsage(audio_seconds=960 / 2 / 16000)
     assert stream.first_latency_ms is not None
-    assert stt.calls == [{"sample_rate": 16000, "language_hint": None, "hotword_list_id": "v1"}]
+    assert stt.calls == [
+        {"sample_rate": 16000, "language_hint": None, "hotword_list_id": "v1", "context": None}
+    ]
 
 
 async def test_tts_frames_are_deterministic() -> None:

@@ -25,6 +25,7 @@ from interview.db.models import (
     TurnRole,
 )
 from interview.db.repository import UserScopedRepository
+from interview.domain.asr_context import resume_terms
 from interview.domain.evaluator import EvaluationResult, TranscriptTurn
 from interview.domain.history import TurnRecord, infer_phases
 from interview.domain.plan import (
@@ -35,6 +36,7 @@ from interview.domain.plan import (
     Question,
     StageSlot,
 )
+from interview.domain.resume import ResumeParsed, ResumeRepository
 from interview.domain.state_machine import InterviewState
 
 
@@ -74,6 +76,7 @@ class LoadedInterview:
         default_factory=dict[str, list[TranscriptTurn]]
     )
     turn_seq: int = 0
+    resume_terms: list[str] = field(default_factory=list[str])  # 给语音识别的上下文（C55）
 
 
 class InterviewStore:
@@ -114,12 +117,18 @@ class InterviewStore:
                 ).all()
             )
             plan = plan_from_row(plan_row)
+            resume = await ResumeRepository(session, self._user_id).get(interview.resume_id)
             loaded = LoadedInterview(
                 plan=plan,
                 style=interview.style,
                 language=interview.language,
                 state=None,
                 ended_by_user=False,
+                resume_terms=(
+                    resume_terms(ResumeParsed.model_validate(resume.parsed_json))
+                    if resume is not None and resume.parsed_json
+                    else []
+                ),
             )
             raw = interview.state_json
             if isinstance(raw, dict):

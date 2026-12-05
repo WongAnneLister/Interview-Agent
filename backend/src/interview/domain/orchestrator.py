@@ -15,6 +15,7 @@ import structlog
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from interview.db.models import InterviewStatus, InterviewStyle, Language, TurnRole, UsageRole
+from interview.domain.asr_context import build_asr_context
 from interview.domain.evaluator import EvaluationInput, TranscriptTurn
 from interview.domain.history import TurnRecord, build_history
 from interview.domain.interviewer import TransitionPicker, is_substantive
@@ -103,6 +104,7 @@ class InterviewOrchestrator:
         self._question_turns: dict[str, list[TranscriptTurn]] = {}
         # 最近几轮候选人发言（turn_id, 在 _turns 里的下标）：晚到的识别结果按它更正（C55）
         self._recent_candidate: list[tuple[uuid.UUID, int]] = []
+        self._resume_terms: list[str] = []
         self._ended_by_user = False
         self._ended_called = False
         self._session_span: OpenSpan | None = None
@@ -137,6 +139,7 @@ class InterviewOrchestrator:
         orchestrator._turns = loaded.turns
         orchestrator._question_turns = loaded.question_turns
         orchestrator._ended_by_user = loaded.ended_by_user
+        orchestrator._resume_terms = loaded.resume_terms
         return orchestrator
 
     @property
@@ -243,6 +246,13 @@ class InterviewOrchestrator:
                 for index, turn in enumerate(turns):
                     if turn.turn_id == turn_id:
                         turns[index] = turn.model_copy(update={"text": spoken})
+
+    def asr_context(self) -> str | None:
+        """语音识别的上下文：专有名词 + 面试官最近一句话（每段识别开始时取一次，C55）。"""
+        if self._plan is None:
+            return None
+        last = next((t.text for t in reversed(self._turns) if t.role == TurnRole.INTERVIEWER), "")
+        return build_asr_context(self._plan, last, self._language, self._resume_terms)
 
     async def correct_candidate_turn(self, old: str, new: str) -> bool:
         """识别的最终结果晚到：把最近几轮候选人发言里的 old 换成 new（内存和数据库，C55）。

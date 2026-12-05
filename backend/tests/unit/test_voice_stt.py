@@ -87,7 +87,12 @@ async def test_audio_is_resampled_to_16k_pcm_and_usage_reported() -> None:
     fake = FakeSTT(EVENTS[2:3], frames_per_event=1000)  # 音频结束后才出 final
     events = await run(fake, frames=30)  # 0.3 秒
     assert fake.calls == [
-        {"sample_rate": SAMPLE_RATE, "language_hint": None, "hotword_list_id": "vocab-1"}
+        {
+            "sample_rate": SAMPLE_RATE,
+            "language_hint": None,
+            "hotword_list_id": "vocab-1",
+            "context": None,
+        }
     ]
     usage = [e.recognition_usage for e in events if e.type == Kind.RECOGNITION_USAGE]
     assert len(usage) == 1 and usage[0] is not None
@@ -446,3 +451,25 @@ async def test_silence_alone_never_opens_a_task() -> None:
         async for _ in stream:
             pass
     assert provider.seconds == []
+
+
+async def test_each_task_asks_for_the_current_context() -> None:
+    # 每段识别开始时取一次上下文（专有名词 + 面试官刚问的问题，C55）
+    fake = FakeSTT(EVENTS[2:3], frames_per_event=1000)
+    plugin = ProviderSTT(fake, language=Language.EN)
+    contexts = iter(["Names: GigaCloud. Interviewer: Q1", "Names: GigaCloud. Interviewer: Q2"])
+    plugin.context = lambda: next(contexts)
+    stream = plugin.stream(conn_options=FAST)
+    for _ in range(10):
+        stream.push_frame(frame())
+    stream.flush()
+    await first_final(stream)
+    for _ in range(10):
+        stream.push_frame(frame())
+    stream.end_input()
+    _ = [event async for event in stream]
+    await stream.aclose()
+    assert [call["context"] for call in fake.calls] == [
+        "Names: GigaCloud. Interviewer: Q1",
+        "Names: GigaCloud. Interviewer: Q2",
+    ]

@@ -404,12 +404,14 @@ class ObservedSTT:
         sample_rate: int = 16000,
         language_hint: str | None = None,
         hotword_list_id: str | None = None,
+        context: str | None = None,
     ) -> STTStream:
         inner = self._inner.stream(
             audio,
             sample_rate=sample_rate,
             language_hint=language_hint,
             hotword_list_id=hotword_list_id,
+            context=context,
         )
         kwargs: dict[str, Any] = {
             **self._observer.named(self.provider, self.model),

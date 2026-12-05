@@ -177,12 +177,14 @@ class FakeSTT(_FakeBase):
         sample_rate: int = 16000,
         language_hint: str | None = None,
         hotword_list_id: str | None = None,
+        context: str | None = None,
     ) -> STTStream:
         self.calls.append(
             {
                 "sample_rate": sample_rate,
                 "language_hint": language_hint,
                 "hotword_list_id": hotword_list_id,
+                "context": context,
             }
         )
 
