@@ -38,7 +38,8 @@ _REPEAT_EN = re.compile(
     r"\b(say|ask|read) (it|that|the question) again\b"
     r"|\bsay again\b"
     # 只说一句 “Sorry?” / “ah sorry?” / “What?” 是没听清（C44、C45 实测）
-    r"|^\W*((ah|uh|um|er|oh|hmm)\W+)?(sorry|pardon|what|huh)\W*$"
+    # “Padden”：首场英文实测 “Pardon” 的识别结果（PR-37）
+    r"|^\W*((ah|uh|um|er|oh|hmm)\W+)?(sorry|pardon|padden|parden|what|huh)\W*$"
     r"|\b(can|could|would) you (please )?repeat\b"
     r"|\bplease repeat\b|\brepeat (that|it|the question|please)\b"
     r"|\bcome again\b|\bpardon\b|\bone more time\b"
@@ -76,7 +77,10 @@ _CLARIFY_EN = re.compile(
     r"\bwhat do you mean\b|\bwhat does (that|it|this|\w+) mean\b"
     r"|^\W*what('?s| is| are) (the|a|an|that|this)\b"
     r"|\b(can|could) you (please )?(explain|clarify|elaborate|give (me )?an example)\b"
-    r"|\bi (do ?n[o']?t|don't) (understand|get it|get the question|follow)\b"
+    # 非母语候选人常说 “I didn't / can't / don't quite understand”（PR-37）
+    r"|\bi (do ?n[o']?t|did ?n[o']?t|can ?n?[o']?t)( really| quite| fully)? "
+    r"(understand|get it|get the question|follow)\b"
+    r"|\b(more simply|simpler words|simple words|simple english|in simple terms)\b"
     r"|\bnot sure what you mean\b|\bwhat are you asking\b"
     r"|^\W*(about|of) what\W*$|^\W*which (one|part|project)\W*$",  # “About what?”（C45）
     re.IGNORECASE,

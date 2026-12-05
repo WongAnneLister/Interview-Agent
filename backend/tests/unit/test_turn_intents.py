@@ -24,6 +24,7 @@ from interview.domain.turn_intents import (
         "Can you say that again?",
         "I didn't catch that.",
         "Pardon?",
+        "Padden",  # 首场英文实测里 “Pardon” 的识别结果
         "Come again?",
         "What was the question?",
         "我没听清，能再说一遍吗？",
@@ -73,6 +74,8 @@ def test_not_repeat_requests(text: str) -> None:
         "嗯，让我想想",
         "Let me think.",
         "Hmm, give me a moment.",
+        "Um, let me see.",
+        "Just a moment, please.",
         "稍等一下，我考虑一下",
     ],
 )
@@ -135,6 +138,11 @@ def test_empty_keyword_group_is_rejected(tmp_path: Path) -> None:
         "What do you mean? I don't understand.",
         "Could you explain that?",
         "I don't get the question.",
+        "Sorry, I didn't understand.",
+        "I don't quite understand.",
+        "I can't understand the question.",
+        "Can you say it more simply?",
+        "Could you use simpler words?",
         "这个是什么意思",
         "没懂你的意思",
         "指的是哪个项目？",
