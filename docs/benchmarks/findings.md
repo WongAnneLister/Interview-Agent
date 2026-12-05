@@ -110,6 +110,35 @@
 
 签名链接的带 Range 的 GET 返回 206（`Content-Type: audio/mpeg`），浏览器可以按字节跳转。时间对齐见单元测试 `test_recording_puts_both_sides_on_the_session_timeline`：经 LiveKit 的 RecorderIO 录下的面试官声音，在录音里的位置与面试时间轴的误差小于 60 ms。
 
+## 英文面试的识别（PR-37，2026-12-05，fun-asr-realtime，自动识别 vs language_hints）
+
+首场英文语音面试（候选人英语非母语、夹杂中文语气词），从录音里切出候选人的 8 段话，按实时节奏重新识别，对比面试中实际拿到的文字：
+
+| 片段 | 面试中实际拿到 | 重新识别：不设语种 | language_hints=en | language_hints=zh |
+| --- | --- | --- | --- | --- |
+| “Hi.” | Hiい | Hi. | Hi. | 嗨。 |
+| “Pardon?” | Padden | Pardon. | Pardon. | 拍灯。 |
+| 自我介绍中夹的中文语气词 | 嗯，奥特曼，奥特曼 | 嗯，奥特曼，奥特曼可呃 | Um, automatic, automatic, um | 嗯，奥特曼，奥特曼，呃 |
+| “That's called mapping” | 会会表we build an That's called mapping | That's committing | That's called mapping | 我们我们build an。That's called mapping |
+| “AIOps assistant … alerts” | AI ops … alerts | AI ops … alerts | air ops … a lot | air ops … a lot |
+| “Sorry, I don't understand.” | 正确 | 正确 | 正确 | 正确 |
+
+- **面试中短句识别错，主要不是语种设置的问题**：同样的音频重新识别，“Pardon”“Hi” 在不设语种时就是对的。面试中拿到的是中间结果：候选人停下后只等 0.3 秒最终结果，等不到就把中间结果当最终结果（C38 的延迟取舍），短句的中间结果最容易错。见 [C52](../challenges.md)。
+- **language_hints=en 有得有失**：夹杂的中文语气词会被转成英文近音词（“automatic”），专有名词和大小写变差（“air ops”“giga crowd”“i work at huawei”）。英文模式默认仍不设语种（`STT_LANGUAGE_HINT_EN` 留空）。
+- 文档说明 `language_hints` 只能设一个值，设多个时只有第一个生效，所以没法设成“中英都认”。
+
+## 英文文字层评测（PR-37，2026-12-05，结果文件 `backend/evals/results/2026-12-05_160308.md`）
+
+2 份英文材料（`en_backend`、`en_ai_app`）×“一般”“英语非母语”2 个人设，共 4 场，跳过稳定性重复评分，估算费用 ¥3.00，耗时 7 分钟。4 场面试都正常跑完（16–20 轮、14.0–15.7 虚拟分钟），但有 3 场在打分阶段遇到百炼账户欠费（HTTP 400 `Arrearage`，[C53](../challenges.md)），只有 1 场有完整指标：
+
+| 场次 | 总分（预期） | 追问合理（裁判） | 题目相关（裁判） | 报告引用能在原文找到 |
+| --- | --- | --- | --- | --- |
+| en_backend / 英语非母语 | 4.0（2.5–3.5，偏高） | 7/7 | 5/5 | 27/28 |
+
+- 4 场的实时评估决策：中位数 0.7 秒，最慢 1.1 秒，全部在 2.5 秒内。
+- 非母语人设得分偏高 0.5：要么人设的内容水平写得偏强（会说出简历上的数字），要么英文评分对内容更宽松，充值后重跑 4 场再判断。
+- 1 条报告引用在原文找不到，被代码丢掉（证据校验生效）。
+
 ## 待办与待验证
 
 - [x] 核对识别参考文本、重跑识别并合并进 2026-10-17 报告（2026-10-17）。

@@ -59,6 +59,8 @@ from interview.providers.base import (
 DEFAULT_MAX_RETRIES = 2
 DEFAULT_RETRY_BASE_S = 0.5  # 第 n 次重试前等待 base × 2^(n-1) 秒
 _AUTH_STATUSES = frozenset({401, 402, 403})
+# 百炼欠费时返回 400 + code=Arrearage（2026-12-05 英文评测中途实测），不是 402；按鉴权类错误处理
+_ACCOUNT_CODES = frozenset({"Arrearage"})
 
 log = structlog.get_logger(__name__)
 
@@ -220,6 +222,8 @@ class OpenAICompatLLM:
                 kind, message = ProviderUnavailable, f"HTTP {status}"
             case APIStatusError(status_code=status) if status in _AUTH_STATUSES:
                 kind, message = AuthError, f"HTTP {status} 鉴权失败、余额不足或无权限"
+            case APIStatusError(code=code) if code in _ACCOUNT_CODES:
+                kind, message = AuthError, f"账户欠费（{code}），请到厂商控制台充值"
             case APIStatusError(status_code=status):
                 kind, message = ProviderError, f"HTTP {status} 请求被拒绝"
             case _:

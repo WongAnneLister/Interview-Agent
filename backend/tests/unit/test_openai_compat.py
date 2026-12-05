@@ -207,6 +207,14 @@ async def test_error_mapping_without_retry(
     assert "简历" not in str(info.value)
 
 
+async def test_arrearage_is_an_account_error() -> None:
+    # 百炼欠费：HTTP 400 + code=Arrearage，原来笼统报成“请求被拒绝”，看不出是欠费
+    body = {"error": {"message": "Access denied", "type": "Arrearage", "code": "Arrearage"}}
+    stream = make_llm(Recorder(httpx2.Response(400, json=body))).stream_chat(MESSAGES, **GEN)
+    with pytest.raises(AuthError, match="欠费"):
+        await anext(stream)
+
+
 @pytest.mark.parametrize(
     "bad_event", ["data: {not json\n\n", 'data: {"error": {"message": "x"}}\n\n']
 )
