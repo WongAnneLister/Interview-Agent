@@ -101,6 +101,8 @@ class InterviewOrchestrator:
         self._turns: list[TurnRecord] = []
         self._last_interviewer_turn: uuid.UUID | None = None  # 被打断时截断它（PR-31）
         self._question_turns: dict[str, list[TranscriptTurn]] = {}
+        # 最近几轮候选人发言（turn_id, 在 _turns 里的下标）：晚到的识别结果按它更正（C55）
+        self._recent_candidate: list[tuple[uuid.UUID, int]] = []
         self._ended_by_user = False
         self._ended_called = False
         self._session_span: OpenSpan | None = None
@@ -242,6 +244,27 @@ class InterviewOrchestrator:
                     if turn.turn_id == turn_id:
                         turns[index] = turn.model_copy(update={"text": spoken})
 
+    async def correct_candidate_turn(self, old: str, new: str) -> bool:
+        """识别的最终结果晚到：把最近几轮候选人发言里的 old 换成 new（内存和数据库，C55）。
+
+        这一轮的实时评估已经按旧文字做过；更正让之后的上下文、报告用准确的话。找不到返回 False。
+        """
+        async with self._lock:
+            for turn_id, index in reversed(self._recent_candidate):
+                text = self._turns[index].text
+                at = text.rfind(old)
+                if at < 0:
+                    continue
+                corrected = text[:at] + new + text[at + len(old) :]
+                await self._store.set_turn_text(turn_id, corrected)
+                self._turns[index] = self._turns[index].model_copy(update={"text": corrected})
+                for turns in self._question_turns.values():
+                    for i, turn in enumerate(turns):
+                        if turn.turn_id == turn_id:
+                            turns[i] = turn.model_copy(update={"text": corrected})
+                return True
+            return False
+
     def _remember_turn(
         self,
         turn_id: uuid.UUID,
@@ -254,6 +277,8 @@ class InterviewOrchestrator:
     ) -> None:
         """内存里的对话历史和本题发言（面试官上下文、实时评估输入）。"""
         self._turns.append(TurnRecord(role=role, text=text, question_id=question_id, phase=phase))
+        if role == TurnRole.CANDIDATE:
+            self._recent_candidate = [*self._recent_candidate[-2:], (turn_id, len(self._turns) - 1)]
         if question_id is not None:
             self._question_turns.setdefault(question_id, []).append(
                 TranscriptTurn(

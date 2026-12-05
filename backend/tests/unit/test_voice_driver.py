@@ -144,6 +144,10 @@ class FakeOrchestrator:
     async def truncate_interviewer_turn(self, spoken: str) -> None:
         self.truncated.append(spoken)
 
+    async def correct_candidate_turn(self, old: str, new: str) -> bool:
+        self.calls.append(("correct", old, new))
+        return True
+
     def start(self, now_ms: int) -> AsyncGenerator[OrchestratorEvent]:
         self.calls.append(("start", now_ms))
         return self._emit(self.opening)
@@ -427,3 +431,17 @@ async def test_busy_until_the_reply_has_played() -> None:
     driver.user_turn("好了", 20, 30)
     assert await task is True
     assert busy == [True, True, False, True]  # 面试结束不再清
+
+
+async def test_corrections_are_applied_after_the_turn_they_fix() -> None:
+    # 识别的最终结果晚到（C55）：排在那一轮之后更正，不触发面试官回应
+    orchestrator = FakeOrchestrator(replies=[speech("一。"), [*speech("二。"), EndedEvent()]])
+    orchestrator.state = object()  # type: ignore[assignment]
+    driver, _, _ = make(orchestrator, tick_s=5)
+    driver.user_turn("Padden", 0, 100)
+    driver.correct_turn("Padden", "Pardon?")
+    driver.user_turn("I built it.", 200, 300)
+    assert await driver.run() is True
+    relevant = [c for c in orchestrator.calls if c[0] in ("turn", "correct")]
+    assert [c[0] for c in relevant] == ["turn", "correct", "turn"]
+    assert relevant[1] == ("correct", "Padden", "Pardon?")

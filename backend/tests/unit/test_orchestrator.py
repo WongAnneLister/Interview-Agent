@@ -1040,3 +1040,21 @@ async def test_transition_does_not_wait_for_turn_write(make_harness: Any) -> Non
     turns = await fetch_turns(harness)
     assert [t.role for t in turns[-2:]] == [TurnRole.CANDIDATE, TurnRole.INTERVIEWER]  # 顺序不乱
     await harness.orchestrator.aclose()
+
+
+async def test_late_recognition_result_corrects_the_candidate_turn(make_harness: Any) -> None:
+    # 中间结果顶替了最终结果，最终结果晚到后更正内存和数据库（C55）
+    harness = await make_harness(actions=["follow_up"])
+    await open_to_deep(harness)
+    await collect(harness.orchestrator.on_user_turn("我用了本地消息表保证可靠头地", 10_000, 20_000))
+    orchestrator = harness.orchestrator
+    assert await orchestrator.correct_candidate_turn("保证可靠头地", "保证可靠投递")
+    assert not await orchestrator.correct_candidate_turn("不存在的话", "x")
+    turns = await fetch_turns(harness)
+    candidate = [t for t in turns if t.role is TurnRole.CANDIDATE]
+    assert candidate[-1].text == "我用了本地消息表保证可靠投递"
+    question_turns = orchestrator._question_turns  # pyright: ignore[reportPrivateUsage]
+    assert any(
+        t.text == "我用了本地消息表保证可靠投递" for ts in question_turns.values() for t in ts
+    )
+    await orchestrator.aclose()

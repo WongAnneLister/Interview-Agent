@@ -177,6 +177,15 @@ class InterviewStore:
             self._turn_seq = seq
         return turn_id
 
+    async def set_turn_text(self, turn_id: uuid.UUID, text: str) -> None:
+        """更正一轮发言的文字（识别的最终结果晚到，C55）。"""
+        async with self._lock, self._sessionmaker() as session:
+            turn = await TurnRepository(session, self._user_id).get(turn_id)
+            if turn is None:
+                return
+            turn.text = text
+            await session.commit()
+
     async def mark_interrupted(self, turn_id: uuid.UUID, text: str) -> None:
         """面试官被打断：只保留实际播出的文字（PR-31）。"""
         async with self._lock, self._sessionmaker() as session:

@@ -114,6 +114,8 @@ class Orchestrator(Protocol):
 
     async def truncate_interviewer_turn(self, spoken: str) -> None: ...
 
+    async def correct_candidate_turn(self, old: str, new: str) -> bool: ...
+
     def snapshot(self) -> list[OrchestratorEvent]: ...
 
     async def checkpoint(self) -> None: ...
@@ -147,6 +149,12 @@ class _Command:
     name: CommandName
 
 
+@dataclass(frozen=True, slots=True)
+class _Correction:
+    old: str
+    new: str
+
+
 class VoiceDriver:
     def __init__(
         self,
@@ -171,7 +179,7 @@ class VoiceDriver:
         self._on_busy = on_busy
         self._on_interrupted = on_interrupted
         self._busy_round = 0  # 第几次交给编排器；旧回应播完时不清掉新一轮的“处理中”
-        self._inbox: asyncio.Queue[_UserTurn | _Command] = asyncio.Queue()
+        self._inbox: asyncio.Queue[_UserTurn | _Command | _Correction] = asyncio.Queue()
         self._sink: SentenceSink | None = None
         self._last: Playout | None = None
         self._reply: list[Playout] = []  # 当前这段回答的各段播放（过渡语、正文）
@@ -183,6 +191,10 @@ class VoiceDriver:
 
     def command(self, name: CommandName) -> None:
         self._inbox.put_nowait(_Command(name))
+
+    def correct_turn(self, old: str, new: str) -> None:
+        """识别的最终结果晚到：排在它更正的那一轮之后处理（C55）。"""
+        self._inbox.put_nowait(_Correction(old, new))
 
     async def run(self) -> bool:
         """跑到面试结束返回 True；被取消时抛 CancelledError。两种情况都会存档并释放编排器。"""
@@ -207,6 +219,10 @@ class VoiceDriver:
                     events = orchestrator.on_tick(self._clock.now_ms())
                     if await self._forward(events):
                         return await self._finish()
+                    continue
+                if isinstance(item, _Correction):
+                    corrected = await orchestrator.correct_candidate_turn(item.old, item.new)
+                    log.info("voice_turn_corrected", applied=corrected)
                     continue
                 await self._settle_cut()
                 self._set_busy()

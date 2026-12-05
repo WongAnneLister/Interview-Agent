@@ -227,6 +227,62 @@ async def test_flush_promotes_partial_when_final_is_late(monkeypatch: pytest.Mon
     await stream.aclose()
 
 
+class LateFinalSTT(FakeSTT):
+    """出一个中间结果；音频结束（flush）后过一会儿才给最终结果。"""
+
+    def __init__(self, final: str, delay_s: float = 0.4) -> None:
+        super().__init__(provider="bailian", model="fun-asr-realtime")
+        self.final, self.delay_s = final, delay_s
+
+    def stream(self, audio: Any, **kwargs: Any) -> Any:
+        self.calls.append(kwargs)
+
+        async def body(stream: GeneratorStream[STTEvent, STTUsage]) -> AsyncGenerator[STTEvent]:
+            sent = False
+            async for _ in audio:
+                if not sent:
+                    sent = True
+                    yield STTEvent(kind="partial", text="Padden", start_ms=0, end_ms=500)
+            await asyncio.sleep(self.delay_s)
+            yield STTEvent(kind="final", text=self.final, start_ms=0, end_ms=500)
+
+        return GeneratorStream(body)
+
+
+@pytest.mark.parametrize(("final", "corrected"), [("Pardon?", True), ("Padden", False)])
+async def test_late_final_corrects_the_promoted_partial(
+    monkeypatch: pytest.MonkeyPatch, final: str, corrected: bool
+) -> None:
+    # 首场真人英文面试 25 次全部用了中间结果（C55）：顶上之后后台继续等最终结果，不同就回调更正
+    monkeypatch.setattr(stt_plugin, "FLUSH_FINAL_WAIT_S", 0.1)
+    plugin = ProviderSTT(LateFinalSTT(final), language=Language.EN)
+    corrections: list[tuple[str, str]] = []
+    plugin.on_correction = lambda old, new: corrections.append((old, new))
+    stream = plugin.stream(conn_options=FAST)
+    for _ in range(5):
+        stream.push_frame(frame())
+    stream.flush()
+    assert (await first_final(stream)).alternatives[0].text == "Padden"  # 先用中间结果，不多等
+    await asyncio.sleep(0.6)
+    assert corrections == ([("Padden", "Pardon?")] if corrected else [])
+    await stream.aclose()
+    await plugin.aclose()
+
+
+async def test_late_final_waits_are_cancelled_on_close(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(stt_plugin, "FLUSH_FINAL_WAIT_S", 0.1)
+    plugin = ProviderSTT(StuckSTT(), language=Language.EN)
+    plugin.on_correction = lambda _old, _new: None
+    stream = plugin.stream(conn_options=FAST)
+    for _ in range(5):
+        stream.push_frame(frame())
+    stream.flush()
+    await first_final(stream)
+    await stream.aclose()
+    await plugin.aclose()  # 后台还在等的任务被取消，不挂住
+    assert not plugin._late  # pyright: ignore[reportPrivateUsage]
+
+
 async def test_provider_error_keeps_what_was_heard() -> None:
     # 任务失败时不丢话：先把中间结果当最终结果交出去，再让 LiveKit 重连
     stream = ProviderSTT(StuckSTT(fail=True), language=Language.EN).stream(conn_options=FAST)

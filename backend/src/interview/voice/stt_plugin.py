@@ -7,7 +7,10 @@
   不 flush 时要等 Fun-ASR 自己判定句末，实测说完到出最终结果 2.5–13 秒（PR-29，C8）。
   每个任务的时间戳从 0 算，换任务时让基类按下一帧重新定锚。
 - flush 之后最多等 FLUSH_FINAL_WAIT_S（0.3 秒）拿最终结果，等不到就把最近一次中间结果
-  当作最终结果、放弃这个任务；任务出错时也一样先保住中间结果再抛错。
+  当作最终结果；任务出错时也一样先保住中间结果再抛错。
+  C55：顶上之后不再放弃厂商任务，后台最多再等 LATE_FINAL_WAIT_S 收真正的最终结果，
+  和中间结果不同时回调 on_correction(旧, 新)，由语音层更正转写（这一轮还没提交时直接换掉）。
+  厂商事件由单独的任务读进队列：等最终结果超时只是不再等队列，读取本身不能被取消。
   flush 时一个字都还没识别出来（短回答，Fun-ASR 还没来得及出中间结果）则最多等
   FLUSH_EMPTY_WAIT_S（8 秒）：这一轮没有文字时 LiveKit 不会结束这一轮，晚到的最终结果
   会重新触发轮次判断；0.3 秒就放弃的话，这句话被整段丢掉，面试官一直等（C41 后的实测，C42）。
@@ -27,8 +30,9 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections import deque
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any, Never
 
@@ -46,7 +50,7 @@ from livekit.agents import (
 from livekit.agents.language import LanguageCode
 
 from interview.db.models import Language
-from interview.providers.base import ProviderError, STTEvent, STTProvider
+from interview.providers.base import ProviderError, STTEvent, STTProvider, STTStream
 from interview.voice.debug_audio import SegmentRecorder
 from interview.voice.plugin_errors import to_api_error
 
@@ -68,6 +72,12 @@ SPEECH_RMS = 400
 SPEECH_MIN_S = 0.05
 # 开口前多带的音频（秒），保住第一个字的起音
 PREROLL_S = 0.3
+# 中间结果顶替最终结果之后，后台继续等真正的最终结果的上限（秒）。
+# 录音重放实测音频结束后 2.6–6.3 秒才出最终结果（C42）；到了就回调更正（C55）
+LATE_FINAL_WAIT_S = 15.0
+
+# 更正回调：(顶替用的中间结果, 晚到的最终结果)
+Correction = Callable[[str, str], None]
 
 
 def _rms(frame: rtc.AudioFrame) -> float:
@@ -97,6 +107,9 @@ class ProviderSTT(stt.STT[Never]):  # 没有自定义事件
         self._debug_dir = debug_dir  # 排查用：每段音频存成 wav（voice/debug_audio.py）
         self._segments = 0
         self._warmup: asyncio.Task[None] | None = None
+        # 中间结果顶替最终结果后，晚到的最终结果交给它（语音层据此更正转写，C55）
+        self.on_correction: Correction | None = None
+        self._late: set[asyncio.Task[None]] = set()
 
     @property
     def model(self) -> str:
@@ -131,6 +144,82 @@ class ProviderSTT(stt.STT[Never]):  # 没有自定义事件
     async def aclose(self) -> None:
         if self._warmup is not None:
             await utils.aio.cancel_and_wait(self._warmup)
+        if self._late:
+            await utils.aio.cancel_and_wait(*self._late)
+
+    def _wait_late_final(
+        self, stack: contextlib.AsyncExitStack, events: _EventQueue, promoted: str
+    ) -> None:
+        """厂商任务不关，后台继续收最终结果；和顶替的中间结果不同时回调 on_correction。"""
+        callback = self.on_correction
+        if callback is None:
+            return
+        separator = " " if self._language == Language.EN else ""
+
+        async def wait() -> None:
+            finals: list[str] = []
+            started = asyncio.get_running_loop().time()
+            try:
+                async with stack, asyncio.timeout(LATE_FINAL_WAIT_S):
+                    async for event in events:
+                        if event.kind == "final" and event.text.strip():
+                            finals.append(event.text.strip())
+            except (TimeoutError, ProviderError) as exc:
+                log.info("stt_late_final_failed", error=type(exc).__name__)
+            final = separator.join(finals)
+            changed = bool(final) and final != promoted
+            # 只记耗时和是否不同，不记原话
+            log.info(
+                "stt_late_final",
+                changed=changed,
+                wait_ms=round((asyncio.get_running_loop().time() - started) * 1000),
+            )
+            if changed:
+                callback(promoted, final)
+
+        task = asyncio.create_task(wait(), name="stt_late_final")
+        self._late.add(task)
+        task.add_done_callback(self._late.discard)
+
+
+class _EventQueue:
+    """在单独的任务里读厂商流，事件经队列交出；读队列被取消不影响读取。"""
+
+    def __init__(self, events: STTStream, on_heard: Callable[[], None]) -> None:
+        self._queue: asyncio.Queue[STTEvent | BaseException | None] = asyncio.Queue()
+        self._on_heard = on_heard
+        self._task = asyncio.create_task(self._read(events), name="stt_events")
+
+    async def _read(self, events: STTStream) -> None:
+        try:
+            async for event in events:
+                if event.text:
+                    # 读取比处理快：flush 时要按“已经听到文字”决定等多久，不能等处理到这条才标记
+                    self._on_heard()
+                self._queue.put_nowait(event)
+        except Exception as exc:  # 厂商错误交给读队列的一方抛出
+            self._queue.put_nowait(exc)
+        else:
+            self._queue.put_nowait(None)
+
+    def __aiter__(self) -> _EventQueue:
+        return self
+
+    async def __anext__(self) -> STTEvent:
+        item = await self._queue.get()
+        if item is None:
+            self._queue.put_nowait(None)  # 读完以后再读也是结束
+            raise StopAsyncIteration
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    async def aclose(self) -> None:
+        await utils.aio.cancel_and_wait(self._task)
+
+
+def _pump(events: STTStream, on_heard: Callable[[], None]) -> _EventQueue:
+    return _EventQueue(events, on_heard)
 
 
 class _Stream(stt.RecognizeStream):
@@ -230,17 +319,24 @@ class _Stream(stt.RecognizeStream):
                 sample_rate=SAMPLE_RATE,
             )
         try:
-            async with owner._provider.stream(  # pyright: ignore[reportPrivateUsage]
-                self._segment(first),
-                sample_rate=SAMPLE_RATE,
-                language_hint=owner._language_hint,  # pyright: ignore[reportPrivateUsage]
-                hotword_list_id=owner._hotword_list_id,  # pyright: ignore[reportPrivateUsage]
-            ) as events:
+            async with contextlib.AsyncExitStack() as stack:
+                events = await stack.enter_async_context(
+                    owner._provider.stream(  # pyright: ignore[reportPrivateUsage]
+                        self._segment(first),
+                        sample_rate=SAMPLE_RATE,
+                        language_hint=owner._language_hint,  # pyright: ignore[reportPrivateUsage]
+                        hotword_list_id=owner._hotword_list_id,  # pyright: ignore[reportPrivateUsage]
+                    )
+                )
+                # 另起一个任务读厂商事件放进队列：等最终结果超时只是不再等队列，不能取消读取，
+                # 否则厂商流随之结束，后台就收不到晚到的最终结果了（C55）
+                queue = _pump(events, self._mark_heard)
+                stack.push_async_callback(queue.aclose)
                 deadline = asyncio.timeout(None)
                 self._deadline = deadline
                 try:
                     async with deadline:
-                        async for event in events:
+                        async for event in queue:
                             self._handle(event)
                             if event.kind == "final":
                                 self._report_usage(
@@ -249,10 +345,12 @@ class _Stream(stt.RecognizeStream):
                 except TimeoutError:
                     if not deadline.expired():  # 厂商自己的超时（ProviderTimeout）照常往外抛
                         raise
-                    # 退出 async with 时关闭厂商流，适配器放弃这个任务
+                    # 先用中间结果顶上；厂商任务交给后台继续等最终结果（不再关闭放弃，C55）
                     log.warning("stt_final_wait_expired", wait_s=self._wait_s)
                     self._note("final_wait_expired", wait_s=self._wait_s)
-                    self._promote_partial()
+                    promoted = self._promote_partial()
+                    if promoted and owner.on_correction is not None:
+                        owner._wait_late_final(stack.pop_all(), queue, promoted)  # pyright: ignore[reportPrivateUsage]
                 finally:
                     self._deadline = None
             if self._speaking:  # 本段只有 partial 没有 final：也算说完
@@ -269,7 +367,11 @@ class _Stream(stt.RecognizeStream):
                 recorder, self._recorder = self._recorder, None
                 await recorder.save()
 
-    def _promote_partial(self) -> None:
+    def _mark_heard(self) -> None:
+        self._heard = True
+
+    def _promote_partial(self) -> str:
+        """把最近的中间结果当作最终结果交出去，返回它的文字（没有时为空串）。"""
         partial, self._partial = self._partial, None
         self._note("promoted", text=partial.text if partial is not None else "")
         if partial is not None:
@@ -282,6 +384,7 @@ class _Stream(stt.RecognizeStream):
                     language=partial.language,
                 )
             )
+        return partial.text if partial is not None else ""
 
     def _handle(self, event: STTEvent) -> None:
         self._note(event.kind, text=event.text, start_ms=event.start_ms, end_ms=event.end_ms)

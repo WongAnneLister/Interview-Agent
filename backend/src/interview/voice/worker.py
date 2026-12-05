@@ -322,6 +322,9 @@ class InterviewAgent(Agent):
         self._recorder = recorder
         self._recording = recording
         self._language = language
+        # 识别的最终结果晚到（C55）：这一轮还没提交时先记下，提交时直接换掉；已提交的交给编排器更正
+        self._pending_corrections: list[tuple[str, str]] = []
+        self._last_committed = ""
         self._session: AgentSession[None] | None = None
         self._done_requested = False  # 本轮已经因为“我说完了”提前结束过
         self._driver: VoiceDriver | None = None
@@ -425,6 +428,26 @@ class InterviewAgent(Agent):
         if self._recorder is not None:
             self._recorder.reply_started(at=event.created_at, since_user_stopped_s=since)
 
+    def on_stt_correction(self, old: str, new: str) -> None:
+        """识别插件回调：顶替用的中间结果 old，晚到的最终结果 new。"""
+        if self._language == Language.EN:
+            old, new = clean_english_transcript(old), clean_english_transcript(new)
+        if not old or not new or old == new or self._driver is None:
+            return
+        if old in self._last_committed:
+            self._driver.correct_turn(old, new)
+        else:
+            self._pending_corrections.append((old, new))
+
+    def _apply_pending_corrections(self, text: str) -> str:
+        pending, self._pending_corrections = self._pending_corrections, []
+        for old, new in pending:
+            at = text.rfind(old)
+            if at >= 0:
+                text = text[:at] + new + text[at + len(old) :]
+                log.info("voice_turn_corrected_before_commit")
+        return text
+
     async def on_user_turn_completed(
         self, turn_ctx: llm.ChatContext, new_message: llm.ChatMessage
     ) -> None:
@@ -438,6 +461,7 @@ class InterviewAgent(Agent):
             if not text and self._driver is not None:
                 log.info("voice_filler_ignored")
                 return
+        text = self._apply_pending_corrections(text)
         if not text or self._driver is None:
             return
         if overlapped and is_backchannel(text, self._keywords):
@@ -456,6 +480,7 @@ class InterviewAgent(Agent):
                 since_user_stopped_ms=round((time.time() - self._stopped_at) * 1000),
             )
         # 交给 driver 就返回：评估和面试官生成在 driver 里跑，不挡住框架处理下一轮
+        self._last_committed = text
         self._driver.user_turn(text, end_ms if started is None else started, end_ms)
 
     async def stop(self) -> None:
@@ -681,6 +706,7 @@ async def entrypoint(ctx: JobContext) -> None:
         language=meta.language,
     )
     job.agent = agent
+    stt.on_correction = agent.on_stt_correction
     session = AgentSession[None](
         vad=ctx.proc.userdata["vad"],
         stt=stt,

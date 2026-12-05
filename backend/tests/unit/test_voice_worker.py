@@ -418,3 +418,16 @@ async def test_turn_metric_writer_writes_in_background_and_survives_failures() -
         failing.write(TurnSample())
         await failing.aclose()
     assert [e["event"] for e in logs][-1] == "voice_turn_metric_write_failed"
+
+
+async def test_late_recognition_corrects_before_or_after_the_turn_is_committed() -> None:
+    agent, driver, _ = make_agent(Language.EN)
+    # 还没提交：提交时直接用更正后的文字，面试官拿到的就是准确的话
+    agent.on_stt_correction("Padden", "Pardon?")
+    await agent.on_user_turn_completed(llm.ChatContext.empty(), message("Padden"))
+    assert driver.user_turn.call_args.args[0] == "Pardon?"
+    driver.correct_turn.assert_not_called()
+    # 已经提交：交给编排器更正记录
+    await agent.on_user_turn_completed(llm.ChatContext.empty(), message("since general 2026"))
+    agent.on_stt_correction("since general 2026", "since January 2026")
+    driver.correct_turn.assert_called_once_with("since general 2026", "since January 2026")
