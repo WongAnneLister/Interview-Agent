@@ -10,11 +10,153 @@
 - **按岗位出题**：从 JD 提取 3–6 个带权重的能力项，结合简历生成面试计划；阶段时间由代码分配，题目可预览和删改。
 - **双层面试官**：前台面试官负责低延迟对话，后台评估器负责打分和决定追问；后台超时时按计划继续，不卡住对话。
 - **有据可查的报告**：每个结论都附候选人原话，引用经代码校验，防止模型编造。
+- **像真人一样的语音面试**：思考时说“我想一下”面试官会等，面试官说话时可以直接打断，“嗯”“对”不算打断；断线 60 秒内回来能接着面。英文模式按英语非母语的候选人设计。
+- **报告能回放**：点报告里任一句原话，跳到转写和录音的那个位置。
 - **成本与链路可观测**：每次厂商调用都记录用量和估算成本，链路进自部署的 Langfuse，指标进 Prometheus / Grafana。
+- **能自动评测**：大模型扮演 7 种候选人跑文字面试，脚本化的合成语音跑真实语音房间，指标写成可对比的报告。
 
 技术栈：Python（FastAPI、LiveKit Agents）+ Next.js，模型使用阿里云百炼，DeepSeek 作为备用大模型。详见 [PRD](docs/PRD-语音模拟面试Agent.md) 和 [开发计划](docs/Claude-Code开工执行文档.md)。
 
-> 当前处于 v0（个人版）开发阶段，只在本机运行，功能按开发计划中的 PR 顺序逐步加入。
+> 当前是 v0（个人版）：开发计划里的 PR 已全部完成，只在本机运行，没有登录，所有请求都算作一个本地用户。
+
+## 架构
+
+```mermaid
+flowchart LR
+  subgraph Local["本机"]
+    B["浏览器 · Next.js<br/>上传、语音面试、报告回放"]
+    API["业务后端 · FastAPI<br/>解析简历和 JD、出题、报告、签发入房 token"]
+    LK["LiveKit Server"]
+    subgraph W["语音 worker · LiveKit Agents"]
+      IO["VAD、轮次检测、打断<br/>百炼识别 / 合成插件、录音"]
+      O["编排器 + 状态机<br/>阶段、计时、追问上限"]
+      F["前台面试官<br/>快模型，流式"]
+      E["后台实时评估<br/>最多等 2.5 秒"]
+    end
+    LF["Langfuse（Docker）"]
+  end
+  subgraph VPS["VPS · SSH 隧道"]
+    DB["PostgreSQL、Redis"]
+    S3["对象存储（录音）"]
+    PM["Prometheus、Grafana"]
+  end
+  V["阿里云百炼<br/>DeepSeek（备用）"]
+  B -->|REST| API
+  B <-->|"WebRTC 音频、字幕、命令"| LK
+  API -.->|显式派发| LK
+  LK <--> IO
+  IO <--> O
+  O --> F
+  O --> E
+  API --> DB
+  O --> DB
+  IO --> S3
+  F & E & IO & API --> V
+  API & W -.->|链路| LF
+  API & W -.->|指标| PM
+```
+
+一轮问答（语音）：
+
+1. 候选人说完，轮次检测判定这一轮结束，识别给出转写。
+2. 编排器同时做两件事：让前台面试官先说一句过渡语，启动后台实时评估。
+3. 评估在 2.5 秒内给出“追问 / 换题”，前台据此组织下一句并边生成边合成。评估超时就按计划换题，晚到的评估结果只用于评分。
+4. 面试结束后，报告用全部转写对每道题重新评分。每条证据都要能逐字找回原话，找不到就不给分。
+
+设计决策见 [ADR](docs/adr/)：
+
+- [流水线而不是端到端语音模型](docs/adr/0003-pipeline-not-speech-to-speech.md)
+- [为什么选 LiveKit Agents](docs/adr/0004-livekit-agents.md)
+- [双层 agent 与后台超时降级](docs/adr/0005-two-layer-agent-with-timeout.md)
+- [证据校验防止编造](docs/adr/0006-evidence-validation.md)
+- [合成选型](docs/adr/0001-tts-provider.md)
+- [评估角色拆分](docs/adr/0002-split-eval-roles.md)
+
+## 快速开始
+
+从零开始跑一场语音面试（macOS；Windows 用 Git Bash，LiveKit 的准备方式见下文）。
+
+**准备**：
+
+- 本机：Python 3.12、[uv](https://docs.astral.sh/uv/)、Node.js ≥ 22、pnpm 10.33.0、Git。macOS 还要 Go 和 Xcode 命令行工具，用来编译 LiveKit Server。
+- 一台能跑 Docker、能用 SSH 密钥登录的 Linux 机器（VPS、家里的 WSL 都行），用来放数据库等开发依赖。
+- 阿里云百炼的 API Key（大模型、识别、合成共用）和 DeepSeek 的 API Key（实时评估和备用）。
+
+**1. 装依赖、填配置**
+
+```bash
+make install                  # Python 依赖和 pre-commit
+pnpm --dir web install        # 前端依赖
+cp .env.example .env          # 然后按注释填写
+```
+
+`.env` 里至少要填 `VPS_HOST / VPS_PORT / VPS_USER`、`BAILIAN_API_KEY`、`DEEPSEEK_API_KEY` 和各角色的型号。作者现在用的组合：
+
+```bash
+LLM_FRONT_MODEL=qwen3.8-flash          # 前台面试官（默认关思考）
+LLM_EVAL_MODEL=qwen3.8-max             # 简历、JD 解析
+LLM_LIVE_EVAL_MODEL=deepseek-flash     # 实时评估（关思考，见 .env.example）
+LLM_REPORT_MODEL=qwen3.8-flash         # 报告（关思考）
+LLM_PLAN_PROVIDER=bailian
+LLM_PLAN_MODEL=qwen3.8-flash           # 出题
+LLM_PLAN_EXTRA_BODY={"enable_thinking": false}
+LLM_FALLBACK_MODEL=deepseek-flash      # 备用
+TTS_PROVIDER=bailian_realtime          # 合成用 Qwen-TTS Realtime，见 ADR-0001
+TTS_MODEL=qwen3-tts-flash-realtime
+TTS_BASE_URL=wss://dashscope.aliyuncs.com/api-ws/v1/realtime
+TTS_VOICE=Ryan
+```
+
+型号以百炼控制台当前可用的为准，单价写在 `backend/config/pricing.yaml`。
+
+**2. 部署开发依赖、建库**
+
+```bash
+make vps-deploy   # 在 VPS 上启动 Postgres、Redis、对象存储、Prometheus、Grafana（首次随机生成密码）
+make vps-env      # 把连接信息写回本机 .env
+make tunnel       # SSH 隧道，单独一个终端保持运行
+make check-env    # 检查各依赖是否可用
+make migrate      # 建表
+make seed         # 创建本地用户，id 写入 .env
+```
+
+**3. 准备 LiveKit**
+
+```bash
+make fetch-livekit   # 下载或编译 LiveKit Server，只需一次
+```
+
+**4. 启动**（各开一个终端）
+
+```bash
+make livekit   # 首次会生成 LIVEKIT_API_KEY / SECRET 写入 .env
+make api       # http://127.0.0.1:8000
+make worker    # 语音 worker
+make web-dev   # http://localhost:3000
+```
+
+**5. 面试**：打开 [http://localhost:3000](http://localhost:3000)，上传简历、粘贴 JD、选语言和时长，生成计划后点“开始语音面试”。建议戴耳机。结束后自动跳到报告页。
+
+**6. 确认代码没问题**：`make check`（格式、lint、类型检查、前后端单元测试）。
+
+可观测性（Langfuse、Grafana）不是必需的，需要时按下文“可观测性”一节 `make obs-up`。
+
+## 最新结果
+
+| 项目 | 结果 | 目标（PRD） | 来源 |
+| --- | --- | --- | --- |
+| 端到端延迟 P50 / P95（候选人说完 → 面试官开口，英文语音评测） | 2.60 / 4.58 秒 | ≤ 1.2 / 2.0 秒 | `voice_2026-12-05_195550` |
+| 抢话 / 误打断（同上，一场 8 次回答） | 1 / 0 | 抢话 ≤ 1 次 / 场 | 同上 |
+| 实时评估在 2.5 秒内给出决策 | 100%（中位数 0.8 秒，最慢 1.3 秒） | ≥ 95% | `2026-12-05_171457`（英文 4 场） |
+| 追问合理 / 题目相关（大模型裁判） | 30/30、20/20 | ≥ 80%、≥ 90% | 同上 |
+| 报告引用 | 进报告的引用都经代码逐字校验；模型原始引用被丢掉 1.9%（2/106） | 编造 0 条 | 同上，见 ADR-0006 |
+| 区分度（优秀 − 较弱）/ 评分稳定性（逐题标准差） | 2.0–3.0 分 / 0–0.12 | ≥ 2 / ≤ 0.5 | 2026-11-07 中文 6 人设，最近两次 |
+| 对抗：面试官被套话泄露 | 0 次 | 0 | 同上 |
+| 费用 | 语音评测一场 5 分钟约 0.21 元；文字评测 4 场合计 0.42 元（含模拟候选人和裁判） | — | 用量表 `usage_events` |
+
+- 延迟还没达到 PRD 目标：英文模式为了不打断非母语候选人的停顿，模型判断没说完时最多等 3 秒；过渡语缓存还没做（challenges C8、C56）。
+- 已知问题和取舍都记在 [docs/challenges.md](docs/challenges.md)（给非程序员看的版本：[challenges-plain.md](docs/challenges-plain.md)），实测数字在 [docs/benchmarks/findings.md](docs/benchmarks/findings.md)，做过的优化在 [docs/optimizations.md](docs/optimizations.md)。
+- 3 分钟演示视频的分镜：[docs/demo-script.md](docs/demo-script.md)。
 
 ## 开发环境
 
@@ -148,7 +290,6 @@ make web-dev   # 前端，在计划页点“开始语音面试”
 - 报告页回放（PR-35）：有录音的面试在报告页顶部显示播放器（签名链接快过期时自动换新）；点任一句原话或转写里的时间，从那里开始播放，转写同步高亮正在播的那一轮。每道题显示回答时长，缺失要点和参考说法并排对照；可导出报告和转写为 Markdown。已知限制：面试官发言的时间记的是候选人说完的时刻，高亮比实际开口早 2–5 秒。
 - 面试历史与删除（PR-36）：首页列出全部面试（最新在前，可加载更多），显示岗位、时间、类型、语言、状态和总分；删除前二次确认，删除会清掉这场面试的对话、评估、报告、指标、计划和录音文件（用量记录保留）。`GET /api/interviews`、`DELETE /api/interviews/{id}`；删文件失败时用 `make recordings-cleanup args=--orphans` 补删。
 - 断线重连与续面（PR-39）：候选人断开（断网、关页面、刷新、点离开）时面试静默暂停、计时冻结；`LIVEKIT_RECONNECT_GRACE_S`（默认 60 秒）内回来，面试官说“我们继续”并复述当前题；超时按提前结束处理并生成报告。前端非主动断开后按 1、2、4、8 秒退避自动重新入房并显示剩余秒数，面试已结束时跳到报告页。重新入房时房间里没有面试官会自动补派发（C29）。手动验证：面试中关掉 Wi-Fi 20 秒再打开，应接着当前题继续；关掉 70 秒，应结束并生成报告。
-- 语音层评测（PR-38）：`make eval-voice` 让模拟候选人以普通参与者身份进真实语音房间面试（合成语音说话、读面试官的状态和字幕），途中做四种脚本行为：回答中途停 3 秒、说 “Let me think” 后静默 10 秒、面试官说话时插 “Uh-huh”、真正打断。汇总抢话、误打断、端到端延迟 P50 / P95（读 `turn_metrics`）和完成率，写到 `backend/evals/results/voice_*.md`。运行前需要 `make tunnel`、`make livekit`、`make worker`；候选人默认用 macOS 的 say 发声（免费），默认一场“英语非母语”、第 8 次回答后结束，约 5 分钟、0.2 元。
 - 停止 worker：按一次 Ctrl+C 后不再接新面试，等进行中的面试结束再退出（最长 `LIVEKIT_DRAIN_TIMEOUT_S` 秒）；再按一次强制退出。
 - 轮次策略（PR-30）：面试官问确认类短问题时停顿 0.6 秒就算说完，开放回答 1.2 秒（轮次检测认为没说完时最多等 3 秒），都在 `.env` 的 `TURN_*` 里调。面试官说话时可以直接打断（PR-31，至少说 0.6 秒、2 个字或词才算，“嗯”“对”这类应答词不打断，`TURN_INTERRUPTION_*`）。说“我想一下”面试官会安静等待（`TURN_THINK_TIMEOUT_S`），说“我说完了 / 就这些”立即接话；词表在 `backend/config/turn_keywords.yaml`。轮次检测用本机的小模型（随依赖安装，不用下载，音频不出本机，见 challenges C34）。worker 日志里的 `turn_policy_applied`、`voice_turn_committed`、`voice_reply_started` 用来调参。
 
@@ -186,9 +327,35 @@ backend/tools/benchmark/data/
 - 只跑部分：`make eval args="--personas strong,weak --fixtures backend,ai_app"`；跳过稳定性重跑：`args="--repeats 0"`。
 - Langfuse 已配置时，每场的分数会写到这场面试的 trace 上，并附提示词版本。
 
+## 语音层评测
+
+`make eval-voice` 让模拟候选人以普通参与者身份进真实语音房间面试：用合成语音说话，读面试官的状态和字幕。途中做四种脚本行为：
+
+- 回答中途停 3 秒；
+- 说 “Let me think” 后静默 10 秒；
+- 面试官说话时插一句 “Uh-huh”；
+- 真正打断面试官。
+
+结果汇总抢话、误打断、端到端延迟 P50 / P95（读 `turn_metrics`）和完成率，写到 `backend/evals/results/voice_*.md`。
+
+- 运行前需要 `make tunnel`、`make livekit`、`make worker`。
+- 候选人默认用 macOS 的 say 发声（免费）；要用百炼合成时加 `args="--speech tts"`。
+- 默认一场“英语非母语”，第 8 次回答后结束，约 5 分钟、0.2 元；加场次用 `args="--personas average,non_native"`。
+
 ## 配置
 
-复制 `.env.example` 为 `.env` 后按注释填写。`.env` 包含密钥，不能提交（pre-commit 会拦截）。
+复制 `.env.example` 为 `.env` 后按注释填写。`.env` 包含密钥，不能提交（pre-commit 会拦截）。新增配置项都写在 `.env.example` 里并注明用途。
+
+| 分组 | 前缀 | 说明 |
+| --- | --- | --- |
+| 开发依赖 | `VPS_*`、`DATABASE_URL`、`REDIS_URL`、`S3_*` | `make vps-env` 自动写入，除 `VPS_*` 外不用手填 |
+| 厂商密钥 | `BAILIAN_API_KEY`、`DEEPSEEK_API_KEY` | 百炼的密钥同时用于大模型、识别、合成 |
+| 大模型角色 | `LLM_FRONT_*`、`LLM_EVAL_*`、`LLM_LIVE_EVAL_*`、`LLM_REPORT_*`、`LLM_PLAN_*`、`LLM_FALLBACK_*` | 每个角色单独配厂商、型号、超时和透传参数（`*_EXTRA_BODY`），没配的回退到 `LLM_EVAL_*` |
+| 识别 / 合成 | `STT_*`、`TTS_*`（英文用 `*_EN`） | 型号、音色、语速、语种提示 |
+| 轮次与打断 | `TURN_*` | 停顿多久算说完、多长的插话算打断；词表在 `backend/config/turn_keywords.yaml` |
+| LiveKit | `LIVEKIT_*` | 地址、密钥、worker 并发和负载门槛、断线等待时长 |
+| 预算与录音 | `MAX_COST_PER_INTERVIEW_CNY`、`DAILY_BUDGET_CNY`、`RECORDING_*` | 单场和每日的费用上限（元）、录音开关和保留天数 |
+| 可观测性 | `OBSERVABILITY_ENABLED`、`LANGFUSE_*`、`*_METRICS_PORT` | `make obs-up` 自动写入 Langfuse 密钥 |
 
 ## 目录
 

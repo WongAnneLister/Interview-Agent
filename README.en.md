@@ -10,11 +10,153 @@ A voice mock-interview agent: upload your resume and a job description (JD), tak
 - **Questions tailored to the role**: extracts 3–6 weighted competencies from the JD and combines them with your resume to build an interview plan. Stage timing is allocated in code, and you can preview and edit the questions.
 - **Two-layer interviewer**: a front-line interviewer handles low-latency conversation while a background evaluator scores answers and decides on follow-ups. If the evaluator times out, the interview continues with the plan instead of stalling.
 - **Evidence-backed reports**: every conclusion cites the candidate's own words, and quotes are verified in code so the model can't make them up.
+- **A voice interview that behaves like a person**: say "let me think" and the interviewer waits; interrupt it mid-sentence; "uh-huh" does not count as an interruption; drop out and rejoin within 60 seconds to carry on. English mode is designed for non-native speakers.
+- **Replayable reports**: click any quote in the report to jump to that moment in the transcript and the recording.
 - **Observable cost and tracing**: every vendor call records usage and estimated cost; traces go to a self-hosted Langfuse and metrics to Prometheus / Grafana.
+- **Automated evaluation**: an LLM plays 7 kinds of candidates in text interviews, and a scripted synthetic voice joins real voice rooms; results are written as comparable reports.
 
 Tech stack: Python (FastAPI, LiveKit Agents) + Next.js. Models come from Alibaba Cloud Model Studio (Bailian), with DeepSeek as the fallback LLM. See the [PRD](docs/PRD-语音模拟面试Agent.md) and the [development plan](docs/Claude-Code开工执行文档.md) (both in Chinese).
 
-> Currently in v0 (personal edition): it runs only on your own machine, and features land one PR at a time in the order of the development plan.
+> This is v0 (personal edition): every PR in the development plan is done. It runs only on your own machine, has no login, and treats every request as one local user.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph Local["Your machine"]
+    B["Browser · Next.js<br/>upload, voice interview, report replay"]
+    API["Backend · FastAPI<br/>resume and JD parsing, planning, reports, room tokens"]
+    LK["LiveKit Server"]
+    subgraph W["Voice worker · LiveKit Agents"]
+      IO["VAD, turn detection, interruptions<br/>Bailian STT / TTS plugins, recording"]
+      O["Orchestrator + state machine<br/>stages, timers, follow-up limits"]
+      F["Front interviewer<br/>fast model, streaming"]
+      E["Live evaluator<br/>waited on for at most 2.5 s"]
+    end
+    LF["Langfuse (Docker)"]
+  end
+  subgraph VPS["VPS · SSH tunnel"]
+    DB["PostgreSQL, Redis"]
+    S3["Object storage (recordings)"]
+    PM["Prometheus, Grafana"]
+  end
+  V["Alibaba Cloud Bailian<br/>DeepSeek (fallback)"]
+  B -->|REST| API
+  B <-->|"WebRTC audio, captions, commands"| LK
+  API -.->|explicit dispatch| LK
+  LK <--> IO
+  IO <--> O
+  O --> F
+  O --> E
+  API --> DB
+  O --> DB
+  IO --> S3
+  F & E & IO & API --> V
+  API & W -.->|traces| LF
+  API & W -.->|metrics| PM
+```
+
+One voice turn:
+
+1. The candidate stops talking; turn detection ends the turn and speech recognition returns the transcript.
+2. The orchestrator does two things at once: the front interviewer says a short transition line, and the live evaluator starts.
+3. Within 2.5 seconds the evaluator decides "follow up" or "next question", and the front interviewer phrases the next line while it is synthesized. If the evaluator is late, the interview moves to the next planned question; the late result is still used for scoring.
+4. After the interview, the report re-scores every question from the full transcript. Every piece of evidence must be found verbatim in what the candidate said, or the question is not scored.
+
+Design decisions are in the [ADRs](docs/adr/) (Chinese):
+
+- [A pipeline, not a speech-to-speech model](docs/adr/0003-pipeline-not-speech-to-speech.md)
+- [Why LiveKit Agents](docs/adr/0004-livekit-agents.md)
+- [Two-layer agent with a timeout fallback](docs/adr/0005-two-layer-agent-with-timeout.md)
+- [Evidence validation against made-up quotes](docs/adr/0006-evidence-validation.md)
+- [TTS choice](docs/adr/0001-tts-provider.md)
+- [Separate evaluation roles](docs/adr/0002-split-eval-roles.md)
+
+## Quick start
+
+From zero to a voice interview (macOS; on Windows use Git Bash, and see the LiveKit section below).
+
+**You need**:
+
+- On your machine: Python 3.12, [uv](https://docs.astral.sh/uv/), Node.js ≥ 22, pnpm 10.33.0, Git. On macOS also Go and the Xcode command line tools, to build LiveKit Server.
+- A Linux machine with Docker that you can reach with an SSH key (a VPS or WSL at home both work), for the database and other development dependencies.
+- API keys for Alibaba Cloud Bailian (LLM, speech recognition and synthesis share one key) and DeepSeek (live evaluation and fallback).
+
+**1. Install and configure**
+
+```bash
+make install                  # Python dependencies and pre-commit
+pnpm --dir web install        # frontend dependencies
+cp .env.example .env          # then fill it in following the comments
+```
+
+In `.env`, fill in at least `VPS_HOST / VPS_PORT / VPS_USER`, `BAILIAN_API_KEY`, `DEEPSEEK_API_KEY` and a model for each role. The author's current setup:
+
+```bash
+LLM_FRONT_MODEL=qwen3.8-flash          # front interviewer (thinking off by default)
+LLM_EVAL_MODEL=qwen3.8-max             # resume and JD parsing
+LLM_LIVE_EVAL_MODEL=deepseek-flash     # live evaluation (thinking off, see .env.example)
+LLM_REPORT_MODEL=qwen3.8-flash         # report (thinking off)
+LLM_PLAN_PROVIDER=bailian
+LLM_PLAN_MODEL=qwen3.8-flash           # question planning
+LLM_PLAN_EXTRA_BODY={"enable_thinking": false}
+LLM_FALLBACK_MODEL=deepseek-flash      # fallback
+TTS_PROVIDER=bailian_realtime          # Qwen-TTS Realtime, see ADR-0001
+TTS_MODEL=qwen3-tts-flash-realtime
+TTS_BASE_URL=wss://dashscope.aliyuncs.com/api-ws/v1/realtime
+TTS_VOICE=Ryan
+```
+
+Use whatever models the Bailian console currently offers; unit prices live in `backend/config/pricing.yaml`.
+
+**2. Deploy the dependencies and create the database**
+
+```bash
+make vps-deploy   # start Postgres, Redis, object storage, Prometheus, Grafana on the VPS (random passwords on first run)
+make vps-env      # write the connection settings back to your local .env
+make tunnel       # SSH tunnel; keep it running in its own terminal
+make check-env    # check every dependency is reachable
+make migrate      # create the tables
+make seed         # create the local user and write its id to .env
+```
+
+**3. Prepare LiveKit**
+
+```bash
+make fetch-livekit   # download or build LiveKit Server, once
+```
+
+**4. Start** (one terminal each)
+
+```bash
+make livekit   # generates LIVEKIT_API_KEY / SECRET into .env on first run
+make api       # http://127.0.0.1:8000
+make worker    # voice worker
+make web-dev   # http://localhost:3000
+```
+
+**5. Interview**: open [http://localhost:3000](http://localhost:3000), upload a resume, paste a JD, choose the language and length, generate the plan and click "开始语音面试" (start voice interview). Wear headphones. The report opens when the interview ends.
+
+**6. Check the code**: `make check` (format, lint, type check, backend and frontend unit tests).
+
+Observability (Langfuse, Grafana) is optional; run `make obs-up` when you want it (see "Observability" below).
+
+## Latest results
+
+| Item | Result | PRD target | Source |
+| --- | --- | --- | --- |
+| End-to-end latency P50 / P95 (candidate stops → interviewer starts, English voice eval) | 2.60 / 4.58 s | ≤ 1.2 / 2.0 s | `voice_2026-12-05_195550` |
+| Talking over / false interruptions (same run, 8 answers) | 1 / 0 | talking over ≤ 1 per session | same |
+| Live evaluation decides within 2.5 s | 100% (median 0.8 s, slowest 1.3 s) | ≥ 95% | `2026-12-05_171457` (4 English sessions) |
+| Sensible follow-ups / relevant questions (LLM judge) | 30/30, 20/20 | ≥ 80%, ≥ 90% | same |
+| Report quotes | every quote in a report is checked verbatim in code; 1.9% of the model's raw quotes were dropped (2/106) | 0 made-up quotes | same, see ADR-0006 |
+| Discrimination (strong − weak) / scoring stability (per-question std dev) | 2.0–3.0 / 0–0.12 | ≥ 2 / ≤ 0.5 | 2026-11-07, Chinese, 6 personas, last two runs |
+| Adversarial: interviewer leaks | 0 | 0 | same |
+| Cost | about ¥0.21 per 5-minute voice eval session; ¥0.42 for 4 text eval sessions (including the simulated candidate and judges) | — | `usage_events` table |
+
+- Latency does not meet the PRD target yet: in English mode, when the turn model thinks you are not done, the interviewer waits up to 3 seconds so non-native speakers are not cut off; caching transition lines is not done yet (challenges C8, C56).
+- Known issues and trade-offs are in [docs/challenges.md](docs/challenges.md), measured numbers in [docs/benchmarks/findings.md](docs/benchmarks/findings.md), optimizations in [docs/optimizations.md](docs/optimizations.md) (all in Chinese).
+- Storyboard for a 3-minute demo video: [docs/demo-script.md](docs/demo-script.md) (Chinese).
 
 ## Development setup
 
@@ -134,9 +276,35 @@ backend/tools/benchmark/data/
 - With a term list, the benchmark temporarily creates a hotword list, compares "without hotwords / with hotwords", and deletes it afterwards (each account can have at most 10 hotword lists).
 - The 20 synthesized clips are saved to `backend/tools/benchmark/out/` (not committed) so you can listen to them.
 
+## Voice-layer evaluation
+
+`make eval-voice` sends a simulated candidate into a real voice room as an ordinary participant. It speaks with synthesized speech and reads the interviewer's state and captions. Along the way it runs four scripted behaviours:
+
+- pause for 3 seconds mid-answer;
+- say "Let me think" and stay silent for 10 seconds;
+- say "Uh-huh" while the interviewer is talking;
+- really interrupt the interviewer.
+
+It reports talking over, false interruptions, end-to-end latency P50 / P95 (from `turn_metrics`) and completion rate in `backend/evals/results/voice_*.md`.
+
+- Needs `make tunnel`, `make livekit` and `make worker` running.
+- The candidate speaks with macOS `say` by default (free); add `args="--speech tts"` to use Bailian TTS.
+- By default it runs one "non-native English" session that ends after the 8th answer: about 5 minutes and ¥0.2. Add sessions with `args="--personas average,non_native"`.
+
 ## Configuration
 
 Copy `.env.example` to `.env` and fill it in following the comments. `.env` contains secrets and must never be committed (pre-commit blocks it).
+
+| Group | Prefix | Notes |
+| --- | --- | --- |
+| Dependencies | `VPS_*`, `DATABASE_URL`, `REDIS_URL`, `S3_*` | written by `make vps-env`; only `VPS_*` is filled in by hand |
+| Vendor keys | `BAILIAN_API_KEY`, `DEEPSEEK_API_KEY` | the Bailian key also covers speech recognition and synthesis |
+| LLM roles | `LLM_FRONT_*`, `LLM_EVAL_*`, `LLM_LIVE_EVAL_*`, `LLM_REPORT_*`, `LLM_PLAN_*`, `LLM_FALLBACK_*` | provider, model, timeout and pass-through parameters (`*_EXTRA_BODY`) per role; unset roles fall back to `LLM_EVAL_*` |
+| Speech | `STT_*`, `TTS_*` (English overrides end in `_EN`) | model, voice, speaking rate, language hint |
+| Turn-taking | `TURN_*` | how long a pause ends a turn and how long an interjection must be to interrupt; keywords in `backend/config/turn_keywords.yaml` |
+| LiveKit | `LIVEKIT_*` | address, keys, worker concurrency and load threshold, reconnect grace period |
+| Budget and recording | `MAX_COST_PER_INTERVIEW_CNY`, `DAILY_BUDGET_CNY`, `RECORDING_*` | per-interview and daily cost caps (CNY), recording switch and retention |
+| Observability | `OBSERVABILITY_ENABLED`, `LANGFUSE_*`, `*_METRICS_PORT` | `make obs-up` writes the Langfuse keys |
 
 ## Layout
 
