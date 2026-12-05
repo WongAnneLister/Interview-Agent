@@ -361,6 +361,29 @@ class TurnMetric(UserOwned, Base):
     created_at: Mapped[datetime] = _created_at()
 
 
+class Recording(UserOwned, Base):
+    """一次语音会话的录音（单声道 MP3，在 recordings 桶里）。续面时一场面试有多段。
+
+    start_ms 是录音第 0 秒在面试时间轴（与 turns.start_ms 同一时间轴）上的位置：
+    某一轮在录音里的位置 = turn.start_ms - start_ms。
+    """
+
+    __tablename__ = "recordings"
+    __table_args__ = (
+        _interview_fk(),
+        CheckConstraint("start_ms >= 0 AND duration_ms >= 0", name="non_negative"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    interview_id: Mapped[uuid.UUID] = mapped_column(index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column()
+    key: Mapped[str] = mapped_column(String(300), unique=True)
+    start_ms: Mapped[int]
+    duration_ms: Mapped[int]
+    size_bytes: Mapped[int]
+    created_at: Mapped[datetime] = _created_at()
+
+
 class AppendOnlyError(RuntimeError):
     """试图修改或删除只追加表中的记录。"""
 

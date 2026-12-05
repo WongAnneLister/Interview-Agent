@@ -75,7 +75,7 @@ def test_server_is_configured_from_settings(monkeypatch: pytest.MonkeyPatch) -> 
     assert server._entrypoint_fnc is entrypoint
     assert server._setup_fnc is prewarm
     assert server._session_end_fnc is on_session_end
-    assert server._session_end_timeout == 150  # 报告总时限 + 60 秒余量
+    assert server._session_end_timeout == 180  # max(报告 90 秒, 录音保存 120 秒) + 60 秒余量
     assert (server._num_idle_processes, server._drain_timeout) == (2, 1800)
     assert (server._ws_url, server._api_key, server._api_secret) == ("ws://x", "k", "s")
     assert (server._host, server._prometheus_port) == ("127.0.0.1", None)  # 可观测性关闭时不暴露
@@ -138,15 +138,18 @@ async def test_empty_transcript_is_ignored() -> None:
     driver.user_turn.assert_not_called()
 
 
-async def test_session_end_stops_driver_and_waits_for_report() -> None:
+async def test_session_end_stops_driver_saves_recording_and_waits_for_report() -> None:
     agent = MagicMock(spec=InterviewAgent)
     agent.stop = AsyncMock()
     reports = MagicMock()
     reports.aclose = AsyncMock()
+    recording = MagicMock()
+    recording.save = AsyncMock()
     ctx = MagicMock()
-    ctx.proc.userdata = {"job": _JobState(agent=agent, reports=reports)}
+    ctx.proc.userdata = {"job": _JobState(agent=agent, reports=reports, recording=recording)}
     await on_session_end(ctx)
     agent.stop.assert_awaited_once()
+    recording.save.assert_awaited_once()
     reports.aclose.assert_awaited_once()
     assert "job" not in ctx.proc.userdata
     await on_session_end(ctx)  # 没有任务（如 metadata 不合法时）什么都不做

@@ -24,6 +24,9 @@
   first_latency_listener）、面试官一轮的 turn_id 和打断交给 TurnRecorder；每轮导出 Prometheus
   并在后台写 turn_metrics。任务跑在子进程里，Prometheus 用 LiveKit 的多进程模式汇总，
   由主进程在 127.0.0.1:WORKER_METRICS_PORT 暴露（OBSERVABILITY_ENABLED=false 时不暴露）。
+- 录音（PR-34，见 voice/recording.py）：on_enter 开头把 RecorderIO 接到会话的输入输出上，
+  on_session_end 里停止录制，转成单声道 MP3 存进 recordings 桶并写一行 recordings。
+  RECORDING_ENABLED=false 时不录。
 - 优雅退出由 LiveKit CLI 完成（非 dev 模式）：收到停止信号后不再接新任务，
   最多等 drain_timeout_s 让进行中的面试结束。
 
@@ -90,6 +93,7 @@ from interview.logging import configure_logging
 from interview.observability.tracing import init_tracing
 from interview.providers.observed import CallContext, first_latency_listener
 from interview.providers.registry import ProviderRegistry
+from interview.storage.s3 import S3ObjectStore
 from interview.voice.driver import Playout, SentenceSink, SessionClock, Speaker, VoiceDriver
 from interview.voice.events import (
     COMMAND_METHOD,
@@ -97,6 +101,8 @@ from interview.voice.events import (
     VoiceEvents,
     parse_command,
 )
+from interview.voice.recording import SAVE_TIMEOUT_S as RECORDING_SAVE_TIMEOUT_S
+from interview.voice.recording import SessionRecording
 from interview.voice.session import DispatchMetadata, candidate_identity
 from interview.voice.stt_plugin import ProviderSTT
 from interview.voice.tts_plugin import ProviderTTS
@@ -302,6 +308,7 @@ class InterviewAgent(Agent):
         keywords: TurnKeywords,
         events: VoiceEvents | None = None,
         recorder: TurnRecorder | None = None,
+        recording: SessionRecording | None = None,
     ) -> None:
         super().__init__(instructions="interview")  # pyright: ignore[reportUnknownMemberType]
         self._clock = clock
@@ -311,6 +318,7 @@ class InterviewAgent(Agent):
         self._keywords = keywords
         self._events = events
         self._recorder = recorder
+        self._recording = recording
         self._session: AgentSession[None] | None = None
         self._done_requested = False  # 本轮已经因为“我说完了”提前结束过
         self._driver: VoiceDriver | None = None
@@ -322,6 +330,9 @@ class InterviewAgent(Agent):
 
     async def on_enter(self) -> None:
         session: AgentSession[None] = self.session  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+        if self._recording is not None:
+            # 房间的输入输出此时已就绪、开场白还没播：与框架自己接录音的时机相同
+            await self._recording.attach(session)
         session.on("user_state_changed", self._on_user_state)  # pyright: ignore[reportUnknownMemberType]
         session.on("agent_state_changed", self._on_agent_state)  # pyright: ignore[reportUnknownMemberType]
         session.on("user_input_transcribed", self._on_transcript)  # pyright: ignore[reportUnknownMemberType]
@@ -497,6 +508,7 @@ class _JobState:
     agent: InterviewAgent | None
     reports: ReportRunner
     metrics: TurnMetricWriter | None = None
+    recording: SessionRecording | None = None
 
 
 def build_server(settings: Settings) -> AgentServer:
@@ -509,7 +521,8 @@ def build_server(settings: Settings) -> AgentServer:
         setup_fnc=prewarm,
         num_idle_processes=livekit.worker_idle_processes,
         drain_timeout=livekit.drain_timeout_s,
-        session_end_timeout=settings.report.total_timeout_s + SESSION_END_MARGIN_S,
+        session_end_timeout=max(settings.report.total_timeout_s, RECORDING_SAVE_TIMEOUT_S)
+        + SESSION_END_MARGIN_S,
         host="127.0.0.1",  # 健康检查和 /metrics 只给本机（VPS 上的 Prometheus 经隧道来抓）
         prometheus_port=settings.metrics.worker_metrics_port if exported else None,
         prometheus_multiproc_dir=str(PROMETHEUS_MULTIPROC_DIR) if exported else None,
@@ -535,7 +548,12 @@ async def on_session_end(ctx: JobContext) -> None:
         await job.agent.stop()
     if job.metrics is not None:
         await job.metrics.aclose()
-    await job.reports.aclose()  # 面试结束时启动的报告：等它写完（最长 REPORT_TOTAL_TIMEOUT_S）
+    # 录音存储（失败只记日志）和等报告写完（最长 REPORT_TOTAL_TIMEOUT_S）同时进行，
+    # 总时长不超过 session_end_timeout
+    await asyncio.gather(
+        job.recording.save() if job.recording is not None else asyncio.sleep(0),
+        job.reports.aclose(),
+    )
 
 
 async def entrypoint(ctx: JobContext) -> None:
@@ -619,6 +637,16 @@ async def entrypoint(ctx: JobContext) -> None:
         ctx.shutdown("interview ended")
 
     clock = SessionClock(state.clock_ms if state is not None else 0)
+    if settings.recording.enabled:
+        job.recording = SessionRecording(
+            clock,
+            store=S3ObjectStore(settings.s3),
+            bucket=settings.s3.bucket_recordings,
+            sessionmaker=sessionmaker,
+            user_id=meta.user_id,
+            interview_id=meta.interview_id,
+            bit_rate_kbps=settings.recording.bit_rate_kbps,
+        )
     agent = InterviewAgent(
         clock,
         make_driver=lambda speaker, on_state: VoiceDriver(
@@ -637,6 +665,7 @@ async def entrypoint(ctx: JobContext) -> None:
         keywords=load_keywords(settings.turn.keywords_file),
         events=events,
         recorder=recorder,
+        recording=job.recording,
     )
     job.agent = agent
     ctx.room.local_participant.register_rpc_method(
@@ -650,7 +679,8 @@ async def entrypoint(ctx: JobContext) -> None:
         # 口语规范化（speech_text）已经去掉 markdown；框架的 markdown 过滤在流式文本里会先压住片段
         tts_text_transforms=["filter_emoji"],
     )
-    # record=False：录音按 PR-34 存我们自己的对象存储，不交给框架
+    # record=False：录音由 InterviewAgent 自己接 RecorderIO（voice/recording.py），不交给框架：
+    # 框架的录音在连 LiveKit Cloud 时会上传到 LiveKit Cloud
     await session.start(  # pyright: ignore[reportUnknownMemberType]
         job.agent,
         room=ctx.room,

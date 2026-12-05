@@ -17,7 +17,7 @@ from interview.db.session import create_engine, make_sessionmaker
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 TABLES = Base.metadata.tables
 BUSINESS_TABLES = [t for name, t in TABLES.items() if name != "users"]
-INTERVIEW_CHILDREN = ["plans", "turns", "evaluations", "reports", "turn_metrics"]
+INTERVIEW_CHILDREN = ["plans", "turns", "evaluations", "reports", "turn_metrics", "recordings"]
 
 
 def test_all_expected_tables_exist() -> None:
@@ -27,6 +27,7 @@ def test_all_expected_tables_exist() -> None:
         "interviews",
         "job_descriptions",
         "plans",
+        "recordings",
         "turns",
         "evaluations",
         "reports",

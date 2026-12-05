@@ -100,6 +100,20 @@ class ReportSettings(BaseSettings):
     total_timeout_s: float = Field(default=90.0, gt=0)
 
 
+class RecordingSettings(BaseSettings):
+    """面试录音（PR-34）：每次语音会话录一段双方的声音，转成单声道 MP3 存进 recordings 桶。"""
+
+    model_config = _config("RECORDING_")
+
+    enabled: bool = True
+    # 留存天数：make recordings-cleanup 删除更早的录音（对象和记录）
+    retention_days: int = Field(default=30, gt=0)
+    # MP3 固定码率（kbps）：固定码率下浏览器按时间跳转才准；48 kbps 单声道约 21.6 MB/小时
+    bit_rate_kbps: int = Field(default=48, ge=16, le=320)
+    # 录音签名链接的有效期（秒）；过期后前端重新请求接口
+    url_ttl_s: int = Field(default=900, gt=0, le=86400)
+
+
 class DatabaseSettings(BaseSettings):
     """数据库连接。开发库经 SSH 隧道访问时建连可能要 10 秒以上，可在 .env 放宽（C23）。"""
 
@@ -301,6 +315,7 @@ class Settings(BaseModel):
     cost: CostSettings
     report: ReportSettings = Field(default_factory=ReportSettings)
     turn: TurnSettings = Field(default_factory=TurnSettings)
+    recording: RecordingSettings = Field(default_factory=RecordingSettings)
 
 
 def _load[T: BaseSettings](cls: type[T], env_file: Path | None, missing: list[str]) -> T:
@@ -338,6 +353,7 @@ def load_settings(env_file: Path | None = DEFAULT_ENV_FILE) -> Settings:
     cost = _load(CostSettings, env_file, errors)
     report = _load(ReportSettings, env_file, errors)
     turn = _load(TurnSettings, env_file, errors)
+    recording = _load(RecordingSettings, env_file, errors)
     if observability.enabled and not langfuse.configured:
         errors.append(
             "LANGFUSE_HOST / LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY"
@@ -368,6 +384,7 @@ def load_settings(env_file: Path | None = DEFAULT_ENV_FILE) -> Settings:
         cost=cost,
         report=report,
         turn=turn,
+        recording=recording,
     )
 
 
