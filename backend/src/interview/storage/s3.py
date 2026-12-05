@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from datetime import datetime
 from typing import Any, Protocol, Self, cast
 
 import aioboto3  # pyright: ignore[reportMissingTypeStubs]
@@ -17,7 +18,7 @@ from botocore.exceptions import BotoCoreError, ClientError  # pyright: ignore[re
 
 from interview.config import S3Settings
 from interview.observability.tracing import span
-from interview.storage.base import ObjectNotFound, StorageError, require_expires
+from interview.storage.base import ObjectNotFound, StorageError, StoredObject, require_expires
 
 S3_TIMEOUT_S = 30.0
 
@@ -47,6 +48,8 @@ class S3Client(Protocol):
     async def get_object(self, *, Bucket: str, Key: str) -> Mapping[str, Any]: ...
 
     async def delete_object(self, *, Bucket: str, Key: str) -> object: ...
+
+    async def list_objects_v2(self, **kwargs: Any) -> Mapping[str, Any]: ...
 
     async def generate_presigned_url(
         self, ClientMethod: str, *, Params: Mapping[str, str], ExpiresIn: int
@@ -149,6 +152,23 @@ class S3ObjectStore:
         await self._call(
             "delete", bucket, key, lambda client: client.delete_object(Bucket=bucket, Key=key)
         )
+
+    async def list_objects(self, bucket: str, prefix: str = "") -> list[StoredObject]:
+        async def page_all(client: S3Client) -> list[StoredObject]:
+            found: list[StoredObject] = []
+            token: str | None = None
+            while True:
+                extra = {"ContinuationToken": token} if token else {}
+                page = await client.list_objects_v2(Bucket=bucket, Prefix=prefix, **extra)
+                for item in cast(list[Mapping[str, Any]], page.get("Contents") or []):
+                    found.append(
+                        StoredObject(str(item["Key"]), cast(datetime, item["LastModified"]))
+                    )
+                if not page.get("IsTruncated"):
+                    return found
+                token = str(page["NextContinuationToken"])
+
+        return await self._call("list", bucket, prefix, page_all)
 
     async def presign(self, bucket: str, key: str, *, expires_s: int) -> str:
         require_expires(expires_s)

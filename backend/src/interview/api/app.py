@@ -25,6 +25,7 @@ from interview.api.deps import get_resources
 from interview.api.errors import install_error_handlers
 from interview.api.middleware import InterviewAPI
 from interview.api.resources import Resources, create_resources
+from interview.api.routes.history import router as history_router
 from interview.api.routes.interviews import router as interviews_router
 from interview.api.routes.jd import router as jd_router
 from interview.api.routes.practice import router as practice_router
@@ -98,6 +99,7 @@ def create_app(
     app.include_router(jd_router)
     app.include_router(interviews_router)
     app.include_router(recordings_router)
+    app.include_router(history_router)
     app.include_router(questions_router)
     app.include_router(practice_router)
     app.include_router(text_ws_router)

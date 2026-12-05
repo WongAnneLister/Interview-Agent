@@ -30,7 +30,7 @@ help:
 	@echo "test-db    数据库集成测试：建临时库、跑迁移和测试、结束后删除（需要隧道）"
 	@echo "cost       一场面试的成本拆解：make cost id=<面试ID>（需要隧道）"
 	@echo "metrics    语音每轮耗时 P50/P95、打断率、抢话率、成本：make metrics id=<面试ID> 或 since=YYYY-MM-DD [until=...]（需要隧道）"
-	@echo "recordings-cleanup 删除超过 RECORDING_RETENTION_DAYS（默认 30 天）的面试录音（需要隧道；args=--dry-run 只统计）"
+	@echo "recordings-cleanup 删除超过 RECORDING_RETENTION_DAYS（默认 30 天）的面试录音（需要隧道；args=--dry-run 只统计；args=--orphans 删除没有记录的录音文件）"
 	@echo "backfill-resume-hashes  给旧简历补文件指纹，列表去重（需要隧道，一次性）"
 	@echo "backfill-job-titles      给旧面试补岗位名，历史面试题按岗位分组（需要隧道，一次性，会调用模型）"
 	@echo "hotwords   从文本文件创建百炼热词表并打印 id：make hotwords file=words.txt prefix=xxx"

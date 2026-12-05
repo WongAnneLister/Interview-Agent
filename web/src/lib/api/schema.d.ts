@@ -11,11 +11,29 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** List Interviews */
+        get: operations["list_interviews_api_interviews_get"];
         put?: never;
         /** Create Interview */
         post: operations["create_interview_api_interviews_post"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/interviews/{interview_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Interview */
+        delete: operations["delete_interview_api_interviews__interview_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -417,6 +435,15 @@ export interface components {
              */
             updated_at: string;
         };
+        /** InterviewPageOut */
+        InterviewPageOut: {
+            /** Items */
+            items: components["schemas"]["InterviewSummaryOut"][];
+            /** Next Offset */
+            next_offset: number | null;
+            /** Total */
+            total: number;
+        };
         /**
          * InterviewStatus
          * @enum {string}
@@ -427,6 +454,30 @@ export interface components {
          * @enum {string}
          */
         InterviewStyle: "gentle" | "pressure";
+        /** InterviewSummaryOut */
+        InterviewSummaryOut: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Duration Min */
+            duration_min: number;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Job Title */
+            job_title: string | null;
+            language: components["schemas"]["Language"];
+            /** Overall Score */
+            overall_score: number | null;
+            /** Started At */
+            started_at: string | null;
+            status: components["schemas"]["InterviewStatus"];
+            type: components["schemas"]["InterviewType"];
+        };
         /**
          * InterviewType
          * @enum {string}
@@ -1083,6 +1134,38 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    list_interviews_api_interviews_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InterviewPageOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     create_interview_api_interviews_post: {
         parameters: {
             query?: never;
@@ -1104,6 +1187,35 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["InterviewOut"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_interview_api_interviews__interview_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                interview_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

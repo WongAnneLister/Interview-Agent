@@ -6,6 +6,8 @@ put / get / delete 读写对象；presign 生成短时效的下载链接（有�
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Protocol
 
 
@@ -28,6 +30,12 @@ def require_expires(expires_s: int) -> None:
         raise ValueError("签名链接有效期必须大于 0 秒")
 
 
+@dataclass(frozen=True, slots=True)
+class StoredObject:
+    key: str
+    modified: datetime  # 带时区
+
+
 class ObjectStore(Protocol):
     async def put(self, bucket: str, key: str, data: bytes, *, content_type: str) -> None: ...
 
@@ -36,3 +44,7 @@ class ObjectStore(Protocol):
     async def delete(self, bucket: str, key: str) -> None: ...
 
     async def presign(self, bucket: str, key: str, *, expires_s: int) -> str: ...
+
+    async def list_objects(self, bucket: str, prefix: str = "") -> list[StoredObject]:
+        """列出 prefix 开头的对象（清理孤儿录音用，PR-36）。"""
+        ...

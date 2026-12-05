@@ -390,6 +390,39 @@
         "title": "InterviewOut",
         "type": "object"
       },
+      "InterviewPageOut": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/InterviewSummaryOut"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Offset"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "next_offset"
+        ],
+        "title": "InterviewPageOut",
+        "type": "object"
+      },
       "InterviewStatus": {
         "enum": [
           "draft",
@@ -409,6 +442,80 @@
         ],
         "title": "InterviewStyle",
         "type": "string"
+      },
+      "InterviewSummaryOut": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "duration_min": {
+            "title": "Duration Min",
+            "type": "integer"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "job_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Title"
+          },
+          "language": {
+            "$ref": "#/components/schemas/Language"
+          },
+          "overall_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overall Score"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "status": {
+            "$ref": "#/components/schemas/InterviewStatus"
+          },
+          "type": {
+            "$ref": "#/components/schemas/InterviewType"
+          }
+        },
+        "required": [
+          "id",
+          "job_title",
+          "type",
+          "language",
+          "status",
+          "duration_min",
+          "created_at",
+          "started_at",
+          "overall_score"
+        ],
+        "title": "InterviewSummaryOut",
+        "type": "object"
       },
       "InterviewType": {
         "enum": [
@@ -1898,6 +2005,60 @@
   "openapi": "3.1.0",
   "paths": {
     "/api/interviews": {
+      "get": {
+        "operationId": "list_interviews_api_interviews_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 50,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InterviewPageOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Interviews",
+        "tags": [
+          "history"
+        ]
+      },
       "post": {
         "operationId": "create_interview_api_interviews_post",
         "requestBody": {
@@ -1935,6 +2096,42 @@
         "summary": "Create Interview",
         "tags": [
           "interviews"
+        ]
+      }
+    },
+    "/api/interviews/{interview_id}": {
+      "delete": {
+        "operationId": "delete_interview_api_interviews__interview_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "interview_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Interview Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Interview",
+        "tags": [
+          "history"
         ]
       }
     },
