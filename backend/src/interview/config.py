@@ -239,11 +239,26 @@ class DeepSeekSettings(VendorSettings):
 class STTSettings(ProviderRoleSettings):
     model_config = _config("STT_")
 
+    # 按面试语言给识别的语种提示（Fun-ASR 的 language_hints 只认一个值）；空 = 不设，模型自动识别。
+    # 自动识别对中英混说最稳；实测设 en 会把夹杂的中文语气词转成英文近音词（PR-37，C52）
+    language_hint_zh: str = ""
+    language_hint_en: str = ""
+
+    def language_hint(self, language: str) -> str | None:
+        return (self.language_hint_en if language == "en" else self.language_hint_zh) or None
+
 
 class TTSSettings(ProviderRoleSettings):
     model_config = _config("TTS_")
 
     voice: str = ""  # 默认音色，调用时传入的 voice 优先
+    voice_en: str = ""  # 英文面试的音色；空 = 用 voice
+    # 英文面试额外的厂商参数，合并在 extra_body 之上（如 {"speech_rate": 1.0}：
+    # 给非母语候选人的英文语速比中文慢一些，PR-37）
+    extra_body_en: dict[str, Any] = Field(default_factory=dict[str, Any])
+
+    def voice_for(self, language: str) -> str:
+        return (self.voice_en if language == "en" else "") or self.voice
 
 
 class ObservabilitySettings(BaseSettings):

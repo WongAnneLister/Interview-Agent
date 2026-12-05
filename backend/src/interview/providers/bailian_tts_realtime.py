@@ -110,12 +110,15 @@ class BailianTTSRealtime:
         timeout_s: float,
         voice: str = "",
         extra_params: Mapping[str, Any] | None = None,
+        language_params: Mapping[str, Mapping[str, Any]] | None = None,
         provider: str = "bailian",
     ) -> None:
         self.provider = provider
         self.model = model
         self._voice = voice
         self._extra_params = dict(extra_params or {})
+        # 按 language 追加的参数（如英文语速），合并在 extra_params 之上
+        self._language_params = {k: dict(v) for k, v in (language_params or {}).items()}
         self._sessions: weakref.WeakKeyDictionary[ClientConnection, dict[str, Any]] = (
             weakref.WeakKeyDictionary()
         )
@@ -159,6 +162,7 @@ class BailianTTSRealtime:
             raise ValueError("未指定音色：调用时传 voice 或配置 TTS_VOICE")
         session: dict[str, Any] = {"mode": "commit", "response_format": "pcm"}
         session.update(self._extra_params)
+        session.update(self._language_params.get(language or "", {}))
         session.update(
             voice=chosen,
             sample_rate=sample_rate,

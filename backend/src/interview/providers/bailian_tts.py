@@ -85,12 +85,15 @@ class BailianTTS:
         timeout_s: float,
         voice: str = "",
         extra_params: Mapping[str, Any] | None = None,
+        language_params: Mapping[str, Mapping[str, Any]] | None = None,
         provider: str = "bailian",
     ) -> None:
         self.provider = provider
         self.model = model
         self._voice = voice
         self._extra_params = dict(extra_params or {})
+        # 按 language 追加的参数（如英文语速），合并在 extra_params 之上
+        self._language_params = {k: dict(v) for k, v in (language_params or {}).items()}
         self._ws = DashScopeTaskClient(
             name="tts",
             provider=provider,
@@ -113,6 +116,7 @@ class BailianTTS:
             raise ValueError("未指定音色：调用时传 voice 或配置 TTS_VOICE")
         params: dict[str, Any] = {"text_type": "PlainText", "format": "pcm"}
         params.update(self._extra_params)
+        params.update(self._language_params.get(language or "", {}))
         params.update(voice=chosen, sample_rate=sample_rate)
         if language:
             params["language_hints"] = [language]

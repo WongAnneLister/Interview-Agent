@@ -609,12 +609,13 @@ async def entrypoint(ctx: JobContext) -> None:
     stt = ProviderSTT(
         registry.stt(call(UsageRole.ASR)),
         language=meta.language,
+        language_hint=settings.providers.stt.language_hint(meta.language.value),
         debug_dir=settings.livekit.debug_audio_dir,
     )
     tts = ProviderTTS(
         registry.tts(call(UsageRole.TTS)),
         language=meta.language,
-        voice=settings.providers.tts.voice or None,
+        voice=settings.providers.tts.voice_for(meta.language.value) or None,
     )
     # 进房前建好厂商连接，避免把建连时间算进第一句的延迟（C8）
     stt.prewarm()

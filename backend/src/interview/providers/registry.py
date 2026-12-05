@@ -152,6 +152,11 @@ def bailian_tts_factory(
             timeout_s=role.timeout_s,
             voice=voice,
             extra_params=role.extra_body,
+            language_params=(
+                {"en": role.extra_body_en}
+                if isinstance(role, TTSSettings) and role.extra_body_en
+                else None
+            ),
         )
 
     return create

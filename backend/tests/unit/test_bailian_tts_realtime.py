@@ -17,7 +17,7 @@ from pydantic import SecretStr
 from websockets.asyncio.server import Server, ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
 
-from interview.config import BailianSettings, TTSSettings
+from interview.config import BailianSettings, STTSettings, TTSSettings
 from interview.providers.bailian_tts_realtime import (
     BailianTTSRealtime,
     realtime_url,
@@ -281,3 +281,28 @@ def test_registry_builds_realtime_adapter() -> None:
     )
     tts = default_factories(settings).tts["bailian_realtime"](role)
     assert isinstance(tts, BailianTTSRealtime)
+
+
+def test_language_params_apply_only_to_that_language() -> None:
+    # 英文面试放慢语速（TTS_EXTRA_BODY_EN），中文照旧（PR-37）
+    tts = BailianTTSRealtime(
+        model="m",
+        api_key="k",
+        url="ws://x",
+        timeout_s=1,
+        voice="Ryan",
+        extra_params={"speech_rate": 1.2, "volume": 60},
+        language_params={"en": {"speech_rate": 1.0}},
+    )
+    english: Any = tts._session(None, "en", 24000)  # pyright: ignore[reportPrivateUsage]
+    chinese: Any = tts._session(None, "zh", 24000)  # pyright: ignore[reportPrivateUsage]
+    assert (english["speech_rate"], english["volume"]) == (1.0, 60)
+    assert chinese["speech_rate"] == 1.2
+
+
+def test_per_language_voice_and_hint_settings() -> None:
+    tts = TTSSettings(voice="Cherry", voice_en="Ryan")  # pyright: ignore[reportCallIssue]
+    assert (tts.voice_for("en"), tts.voice_for("zh")) == ("Ryan", "Cherry")
+    assert TTSSettings(voice="Cherry").voice_for("en") == "Cherry"  # pyright: ignore[reportCallIssue]
+    stt = STTSettings(language_hint_en="en")  # pyright: ignore[reportCallIssue]
+    assert (stt.language_hint("en"), stt.language_hint("zh")) == ("en", None)
