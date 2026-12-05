@@ -49,6 +49,12 @@ class DispatchMetadata(BaseModel):
         return cls.model_validate_json(raw)
 
 
+def dispatch_metadata(*, user_id: uuid.UUID, interview_id: uuid.UUID, language: Language) -> str:
+    return DispatchMetadata(
+        interview_id=interview_id, user_id=user_id, language=language
+    ).model_dump_json()
+
+
 @dataclass(frozen=True, slots=True)
 class CandidateToken:
     url: str
@@ -84,9 +90,9 @@ def candidate_token(
         agents=[
             RoomAgentDispatch(
                 agent_name=settings.agent_name,
-                metadata=DispatchMetadata(
-                    interview_id=interview_id, user_id=user_id, language=language
-                ).model_dump_json(),
+                metadata=dispatch_metadata(
+                    user_id=user_id, interview_id=interview_id, language=language
+                ),
             )
         ],
     )

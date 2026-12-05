@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -26,6 +26,7 @@ from interview.db.models import Interview, InterviewStatus, Language, Plan, Resu
 from interview.db.session import make_sessionmaker
 from interview.domain.plan import InterviewRepository
 from interview.providers.registry import ProviderRegistry
+from interview.voice.dispatch import AgentPresence
 from interview.voice.session import DispatchMetadata, candidate_token
 
 URL = f"/api/interviews/{INTERVIEW_ID}/session"
@@ -119,10 +120,26 @@ def test_token_signed_with_other_secret_is_rejected() -> None:
 
 
 @dataclass
+class FakeRooms:
+    presence: AgentPresence = AgentPresence.NO_ROOM
+    fail: bool = False
+    dispatched: list[tuple[str, str, str]] = field(default_factory=list[tuple[str, str, str]])
+
+    async def agent_presence(self, room: str) -> AgentPresence:
+        if self.fail:
+            raise ConnectionError("livekit down")
+        return self.presence
+
+    async def dispatch(self, room: str, *, agent_name: str, metadata: str) -> None:
+        self.dispatched.append((room, agent_name, metadata))
+
+
+@dataclass
 class Api:
     client: httpx.AsyncClient
     sessionmaker: async_sessionmaker[AsyncSession]
     settings: Settings
+    rooms: FakeRooms
 
     async def status(self, status: InterviewStatus) -> None:
         async with self.sessionmaker() as session:
@@ -141,13 +158,17 @@ async def api() -> AsyncIterator[Api]:
     await seed(sm, make_plan())
     settings = make_settings(user=USER)
     settings.livekit = livekit()
+    rooms = FakeRooms()
     resources = Resources(
-        settings=settings, sessionmaker=sm, providers=ProviderRegistry(settings.providers)
+        settings=settings,
+        sessionmaker=sm,
+        providers=ProviderRegistry(settings.providers),
+        voice_rooms=rooms,
     )
     app = create_app(settings, resource_factory=lambda _s: resources, init_observability=False)
     assert routes_without_user(app) == []
     async with open_client(app) as client:
-        api = Api(client, sm, settings)
+        api = Api(client, sm, settings, rooms)
         await api.status(InterviewStatus.PLANNED)
         yield api
     await engine.dispose()
@@ -200,3 +221,34 @@ async def test_session_rejects_unjoinable_interview(
     response = await api.client.post(URL)
     assert response.status_code == 409
     assert error_of(response)["message"] == message
+
+
+async def test_rejoin_redispatches_when_the_room_has_no_interviewer(api: Api) -> None:
+    # C29：房间还在、面试官进程已退出时补派发，agent_name 和 metadata 与 token 里的相同
+    await api.status(InterviewStatus.IN_PROGRESS)
+    api.rooms.presence = AgentPresence.MISSING
+    response = await api.client.post(URL)
+    assert response.status_code == 200
+    claims = verify(api.settings.livekit).verify(response.json()["token"])
+    assert claims.room_config is not None
+    token_dispatch = claims.room_config.agents[0]
+    assert api.rooms.dispatched == [
+        (f"interview-{INTERVIEW_ID}", token_dispatch.agent_name, token_dispatch.metadata)
+    ]
+
+
+@pytest.mark.parametrize("presence", [AgentPresence.NO_ROOM, AgentPresence.PRESENT])
+async def test_no_extra_dispatch_when_room_is_new_or_has_interviewer(
+    api: Api, presence: AgentPresence
+) -> None:
+    api.rooms.presence = presence
+    response = await api.client.post(URL)
+    assert response.status_code == 200
+    assert api.rooms.dispatched == []
+
+
+async def test_agent_check_failure_still_returns_the_token(api: Api) -> None:
+    api.rooms.fail = True
+    response = await api.client.post(URL)
+    assert response.status_code == 200
+    assert api.rooms.dispatched == []

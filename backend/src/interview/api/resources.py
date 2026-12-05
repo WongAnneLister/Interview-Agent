@@ -22,6 +22,7 @@ from interview.observability.instrument import instrument_sqlalchemy
 from interview.providers.registry import ProviderRegistry
 from interview.storage.base import ObjectStore
 from interview.storage.s3 import S3ObjectStore
+from interview.voice.dispatch import LiveKitRooms, VoiceRooms
 
 REDIS_TIMEOUT_S = 5
 
@@ -41,6 +42,8 @@ class Resources:
     report_requests: asyncio.Lock = field(default_factory=asyncio.Lock)
     # 正在连接的文字面试（同一场同时只允许一个连接）；只在本进程内有效，见 challenges C15
     live_interviews: set[uuid.UUID] = field(default_factory=set[uuid.UUID])
+    # 重新入房时检查面试官还在不在（PR-39，C29）；None 时跳过检查
+    voice_rooms: VoiceRooms | None = None
 
     async def close(self) -> None:
         if self.reports is not None:
@@ -100,4 +103,5 @@ def create_resources(settings: Settings) -> Resources:
         redis=redis,
         storage=S3ObjectStore(settings.s3),
         reports=ReportRunner(sessionmaker, providers, settings.report),
+        voice_rooms=LiveKitRooms(settings.livekit),
     )
