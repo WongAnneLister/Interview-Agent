@@ -39,6 +39,23 @@ export interface paths {
         patch: operations["update_plan_api_interviews__interview_id__plan_patch"];
         trace?: never;
     };
+    "/api/interviews/{interview_id}/recording": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Recording */
+        get: operations["get_recording_api_interviews__interview_id__recording_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/interviews/{interview_id}/report": {
         parameters: {
             query?: never;
@@ -699,6 +716,30 @@ export interface components {
              */
             summary: string;
         };
+        /** RecordingOut */
+        RecordingOut: {
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /**
+             * Interview Id
+             * Format: uuid
+             */
+            interview_id: string;
+            /** Segments */
+            segments: components["schemas"]["RecordingSegmentOut"][];
+        };
+        /** RecordingSegmentOut */
+        RecordingSegmentOut: {
+            /** Duration Ms */
+            duration_ms: number;
+            /** Start Ms */
+            start_ms: number;
+            /** Url */
+            url: string;
+        };
         /** ReportBody */
         ReportBody: {
             /** Competencies */
@@ -1127,6 +1168,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PlanOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_recording_api_interviews__interview_id__recording_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                interview_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordingOut"];
                 };
             };
             /** @description Validation Error */

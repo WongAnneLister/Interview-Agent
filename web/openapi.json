@@ -1019,6 +1019,57 @@
         "title": "QuestionReview",
         "type": "object"
       },
+      "RecordingOut": {
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "interview_id": {
+            "format": "uuid",
+            "title": "Interview Id",
+            "type": "string"
+          },
+          "segments": {
+            "items": {
+              "$ref": "#/components/schemas/RecordingSegmentOut"
+            },
+            "title": "Segments",
+            "type": "array"
+          }
+        },
+        "required": [
+          "interview_id",
+          "expires_at",
+          "segments"
+        ],
+        "title": "RecordingOut",
+        "type": "object"
+      },
+      "RecordingSegmentOut": {
+        "properties": {
+          "duration_ms": {
+            "title": "Duration Ms",
+            "type": "integer"
+          },
+          "start_ms": {
+            "title": "Start Ms",
+            "type": "integer"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start_ms",
+          "duration_ms",
+          "url"
+        ],
+        "title": "RecordingSegmentOut",
+        "type": "object"
+      },
       "ReportBody": {
         "properties": {
           "competencies": {
@@ -1974,6 +2025,49 @@
         "summary": "Update Plan",
         "tags": [
           "interviews"
+        ]
+      }
+    },
+    "/api/interviews/{interview_id}/recording": {
+      "get": {
+        "operationId": "get_recording_api_interviews__interview_id__recording_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "interview_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Interview Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordingOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Recording",
+        "tags": [
+          "recordings"
         ]
       }
     },
