@@ -207,6 +207,13 @@ class LLMReportSettings(ProviderRoleSettings):
     model_config = _config("LLM_REPORT_")
 
 
+class LLMPlanSettings(ProviderRoleSettings):
+    """创建面试时的出题计划；不配置时回退到 llm_eval。单独拆出来是为了能换便宜的型号做对比，
+    不连带简历 / JD 解析和评测裁判一起换（C54）。"""
+
+    model_config = _config("LLM_PLAN_")
+
+
 class LLMFallbackSettings(ProviderRoleSettings):
     model_config = _config("LLM_FALLBACK_")
 
@@ -316,6 +323,7 @@ class ProvidersSettings(BaseModel):
     llm_report: LLMReportSettings = Field(
         default_factory=lambda: LLMReportSettings.model_construct()
     )
+    llm_plan: LLMPlanSettings = Field(default_factory=lambda: LLMPlanSettings.model_construct())
     bailian: BailianSettings = Field(default_factory=lambda: BailianSettings.model_construct())
     deepseek: DeepSeekSettings = Field(default_factory=lambda: DeepSeekSettings.model_construct())
 
@@ -360,6 +368,7 @@ def load_settings(env_file: Path | None = DEFAULT_ENV_FILE) -> Settings:
     llm_eval = _load(LLMEvalSettings, env_file, errors)
     llm_live_eval = _load(LLMLiveEvalSettings, env_file, errors)
     llm_report = _load(LLMReportSettings, env_file, errors)
+    llm_plan = _load(LLMPlanSettings, env_file, errors)
     llm_fallback = _load(LLMFallbackSettings, env_file, errors)
     stt = _load(STTSettings, env_file, errors)
     tts = _load(TTSSettings, env_file, errors)
@@ -390,6 +399,7 @@ def load_settings(env_file: Path | None = DEFAULT_ENV_FILE) -> Settings:
             llm_eval=llm_eval,
             llm_live_eval=llm_live_eval,
             llm_report=llm_report,
+            llm_plan=llm_plan,
             llm_fallback=llm_fallback,
             stt=stt,
             tts=tts,

@@ -14,15 +14,19 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import structlog
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from evals.candidate import SimulatedCandidate
 from evals.data import Fixture, Persona
 from evals.driver import Driver, DriveResult
+from evals.prep_cache import PrepCache, cache_key, prompt_fingerprint
 from interview.config import ReportSettings
 from interview.db.models import Resume, UsageRole
 from interview.domain.interview_setup import InterviewSettings, build_plan, persist_interview
+from interview.domain.jd import JDParsed, parse_jd
 from interview.domain.orchestrator import InterviewOrchestrator
+from interview.domain.plan import InterviewPlan
 from interview.domain.report import generate_report
 from interview.domain.resume import ResumeParsed, ResumeRepository, parse_resume
 from interview.observability.tracing import span
@@ -30,6 +34,12 @@ from interview.providers.observed import CallContext, eval_mode
 from interview.providers.registry import ProviderRegistry
 
 EVAL_DURATION_MIN = 15  # 评测统一用 15 分钟，省钱
+
+
+class CachedPlan(BaseModel):
+    plan: InterviewPlan
+    job_title: str
+
 
 log = structlog.get_logger(__name__)
 
@@ -41,6 +51,9 @@ class EvalContext:
     user_id: uuid.UUID
     report: ReportSettings
     seed: int = 0
+    prep: PrepCache = field(default_factory=PrepCache)
+    model_id: str = ""  # 评估模型（厂商/型号/额外参数），进缓存键：换了模型不用旧结果
+    plan_model_id: str = ""  # 出题模型（LLM_PLAN_*，未配置时同评估模型）
     _resumes: dict[str, tuple[uuid.UUID, ResumeParsed]] = field(
         default_factory=dict[str, tuple[uuid.UUID, ResumeParsed]]
     )
@@ -50,12 +63,17 @@ class EvalContext:
         return CallContext(user_id=self.user_id, interview_id=interview_id, usage_role=role)
 
     async def resume(self, fixture: Fixture) -> tuple[uuid.UUID, ResumeParsed]:
-        """同一次评测里每份简历只解析一次，多个人设共用。"""
+        """同一次评测里每份简历只解析一次，多个人设共用；解析结果跨评测缓存（prep_cache）。"""
         lock = self._locks.setdefault(fixture.id, asyncio.Lock())
         async with lock:
             if fixture.id not in self._resumes:
-                llm = self.providers.llm("llm_eval", self.ctx(UsageRole.RESUME_PARSE))
-                parsed = (await parse_resume(llm, fixture.resume)).value
+
+                async def parse() -> ResumeParsed:
+                    llm = self.providers.llm("llm_eval", self.ctx(UsageRole.RESUME_PARSE))
+                    return (await parse_resume(llm, fixture.resume)).value
+
+                key = cache_key(fixture.resume, prompt_fingerprint("resume_parse"), self.model_id)
+                parsed = await self.prep.get_or_create("resume", key, ResumeParsed, parse)
                 row = Resume(
                     user_id=self.user_id,
                     file_key=f"eval/{fixture.id}",  # 评测简历没有原件
@@ -132,19 +150,13 @@ async def _run(
         language=fixture.language,
         duration_min=EVAL_DURATION_MIN,
     )
-    plan = await build_plan(
-        jd_llm=ec.providers.llm("llm_eval", ec.ctx(UsageRole.JD_PARSE, interview_id)),
-        plan_llm=ec.providers.llm("llm_eval", ec.ctx(UsageRole.PLAN, interview_id)),
-        resume=resume,
-        settings=settings,
-        interview_id=interview_id,
-    )
+    plan = await _plan(ec, fixture, resume, settings, interview_id)
     await persist_interview(
         ec.sessionmaker,
         user_id=ec.user_id,
         interview_id=interview_id,
         settings=settings,
-        plan=plan.plan.value,
+        plan=plan.plan,
         job_title=plan.job_title,
     )
     orchestrator = await InterviewOrchestrator.load(
@@ -172,3 +184,43 @@ async def _run(
         settings=ec.report,
     )
     return drive
+
+
+async def _plan(
+    ec: EvalContext,
+    fixture: Fixture,
+    resume: ResumeParsed,
+    settings: InterviewSettings,
+    interview_id: uuid.UUID,
+) -> CachedPlan:
+    """JD 解析和面试计划：同样的材料、设置、提示词和模型只生成一次（prep_cache）。"""
+
+    async def parse() -> JDParsed:
+        llm = ec.providers.llm("llm_eval", ec.ctx(UsageRole.JD_PARSE, interview_id))
+        return (await parse_jd(llm, fixture.jd, interview_id=interview_id)).value
+
+    jd_key = cache_key(fixture.jd, prompt_fingerprint("jd_parse"), ec.model_id)
+    jd = await ec.prep.get_or_create("jd", jd_key, JDParsed, parse)
+
+    async def build() -> CachedPlan:
+        built = await build_plan(
+            jd_llm=ec.providers.llm("llm_eval", ec.ctx(UsageRole.JD_PARSE, interview_id)),
+            plan_llm=ec.providers.plan_llm(ec.ctx(UsageRole.PLAN, interview_id)),
+            resume=resume,
+            settings=settings,
+            interview_id=interview_id,
+            jd=jd,
+        )
+        return CachedPlan(plan=built.plan.value, job_title=built.job_title)
+
+    plan_key = cache_key(
+        jd_key,
+        resume.model_dump(mode="json"),
+        settings.type,
+        settings.style,
+        settings.language,
+        settings.duration_min,
+        prompt_fingerprint("plan_questions"),
+        ec.plan_model_id or ec.model_id,
+    )
+    return await ec.prep.get_or_create("plan", plan_key, CachedPlan, build)

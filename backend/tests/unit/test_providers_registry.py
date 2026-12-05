@@ -25,6 +25,7 @@ from interview.config import (
     LLMFallbackSettings,
     LLMFrontSettings,
     LLMLiveEvalSettings,
+    LLMPlanSettings,
     LLMReportSettings,
     ObservabilitySettings,
     ProviderRoleSettings,
@@ -386,6 +387,13 @@ def test_report_llm_uses_report_role_or_falls_back_to_eval() -> None:
     )
     llm = ProviderRegistry(configured).report_llm(ctx())
     assert llm.model == "report-m"
+
+
+def test_plan_llm_uses_plan_role_or_falls_back_to_eval() -> None:
+    settings = make_registry([])._settings  # pyright: ignore[reportPrivateUsage]
+    assert ProviderRegistry(settings).plan_llm(ctx()).model == "eval-m"
+    configured = settings.model_copy(update={"llm_plan": role(LLMPlanSettings, "fake", "plan-m")})
+    assert ProviderRegistry(configured).plan_llm(ctx()).model == "plan-m"
 
 
 async def test_complete_uses_context_usage_role(

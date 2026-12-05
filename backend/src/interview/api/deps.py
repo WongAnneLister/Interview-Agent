@@ -87,6 +87,14 @@ def eval_llm(
         raise ServiceUnavailableError(message) from exc
 
 
+def plan_llm(providers: ProviderRegistry, ctx: CallContext) -> LLMProvider:
+    """出题计划的模型：配置了 LLM_PLAN_* 用它，否则用评估模型。"""
+    try:
+        return providers.plan_llm(ctx)
+    except ProviderNotConfigured as exc:
+        raise ServiceUnavailableError("评估模型未配置，无法生成面试计划") from exc
+
+
 def get_resume_llm(user_id: CurrentUserId, providers: Providers) -> LLMProvider:
     """简历解析走评估模型，用量记在 resume_parse。"""
     return eval_llm(

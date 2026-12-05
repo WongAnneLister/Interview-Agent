@@ -46,3 +46,6 @@ Thumbs.db
 
 # 本机 Langfuse 的 SeaweedFS 凭证（由 scripts/langfuse-local-init.sh 生成）
 deploy/local/s3.json
+
+# 评测准备结果缓存（简历 / JD 解析、面试计划），本机生成
+backend/evals/cache/

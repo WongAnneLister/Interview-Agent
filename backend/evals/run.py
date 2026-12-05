@@ -23,9 +23,10 @@ from evals.data import Fixture, Persona, load_fixtures, load_personas
 from evals.data import select as pick
 from evals.metrics import SessionMetrics, aggregate, score_session
 from evals.preflight import probe
+from evals.prep_cache import PrepCache
 from evals.session import EvalContext, SessionOutcome, run_session
 from evals.stability import Stability, measure
-from interview.config import Settings, load_settings
+from interview.config import ProviderRoleSettings, Settings, load_settings
 from interview.db.seed import ensure_default_user
 from interview.db.session import create_engine, make_sessionmaker
 from interview.logging import configure_logging
@@ -47,6 +48,9 @@ def _args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--fixtures", help="逗号分隔的材料 id，默认全部（--quick 时为 backend）")
     parser.add_argument("--concurrency", type=int, default=3, help="同时进行的面试场数")
     parser.add_argument("--repeats", type=int, default=5, help="稳定性重复评分次数，0 表示跳过")
+    parser.add_argument(
+        "--fresh", action="store_true", help="不用缓存的简历 / JD 解析和面试计划，重新生成"
+    )
     return parser.parse_args(argv)
 
 
@@ -61,6 +65,7 @@ def _models(settings: Settings) -> dict[str, str]:
         "eval": p.llm_eval,
         "live_eval": p.llm_live_eval,
         "report": p.llm_report,
+        "plan": p.llm_plan,
     }
     return {
         k: f"{v.provider}/{v.model}" + (f" {json.dumps(v.extra_body)}" if v.extra_body else "")
@@ -84,6 +89,7 @@ async def run(argv: list[str] | None = None) -> int:
     sm = make_sessionmaker(engine)
     providers = ProviderRegistry(settings.providers, sessionmaker=sm)
     started = time.perf_counter()
+    prep = PrepCache(read=not args.fresh)
     run_id = datetime.now().strftime("%Y-%m-%d_%H%M%S")
     try:
         try:
@@ -102,7 +108,20 @@ async def run(argv: list[str] | None = None) -> int:
             for item in problems:
                 print(f"  ❌ {item}")
             return 1
-        ec = EvalContext(sm, providers, user_id, settings.report)
+
+        def model_id(role: ProviderRoleSettings) -> str:
+            return f"{role.provider}/{role.model} {json.dumps(role.extra_body, sort_keys=True)}"
+
+        p = settings.providers
+        ec = EvalContext(
+            sm,
+            providers,
+            user_id,
+            settings.report,
+            prep=prep,
+            model_id=model_id(p.llm_eval),
+            plan_model_id=model_id(p.llm_plan) if p.llm_plan.configured else "",
+        )
         semaphore = asyncio.Semaphore(args.concurrency)
 
         async def one(fixture: Fixture, persona: Persona) -> SessionMetrics:
@@ -169,6 +188,8 @@ async def run(argv: list[str] | None = None) -> int:
     failed = [m for m in result.metrics if m.passed is False]
     print(
         f"\n结果：{path}\n估算费用：{results.money(result.cost_cny)}；未达标指标 {len(failed)} 项"
+        f"\n简历 / JD 解析和面试计划：复用 {prep.hits} 次，新生成 {prep.misses} 次"
+        f"{'（--fresh）' if args.fresh else ''}"
     )
     for m in failed:
         print(f"  ❌ {m.name}：{m.value}（目标 {m.target}）")

@@ -23,6 +23,7 @@ from interview.api.deps import (
     Providers,
     eval_llm,
     get_resources,
+    plan_llm,
 )
 from interview.api.errors import AppError, ConflictError, NotFoundError
 from interview.api.resources import Resources
@@ -286,14 +287,9 @@ async def create_interview(
         ),
         message="评估模型未配置，无法解析职位描述",
     )
-    plan_llm = eval_llm(
+    planner = plan_llm(
         providers,
-        CallContext(
-            user_id=user_id,
-            interview_id=interview_id,
-            usage_role=UsageRole.PLAN,
-        ),
-        message="评估模型未配置，无法生成面试计划",
+        CallContext(user_id=user_id, interview_id=interview_id, usage_role=UsageRole.PLAN),
     )
     settings = InterviewSettings(
         resume_id=body.resume_id,
@@ -314,7 +310,7 @@ async def create_interview(
         )
         built = await build_plan(
             jd_llm=jd_llm,
-            plan_llm=plan_llm,
+            plan_llm=planner,
             resume=resume,
             settings=settings,
             interview_id=interview_id,

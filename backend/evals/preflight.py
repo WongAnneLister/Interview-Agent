@@ -29,7 +29,7 @@ async def probe(
         update={"llm_fallback": LLMFallbackSettings.model_construct()}
     )
     registry = ProviderRegistry(primary_only, sessionmaker=sessionmaker)
-    optional: list[LLMSlot] = ["llm_live_eval", "llm_report"]
+    optional: list[LLMSlot] = ["llm_live_eval", "llm_report", "llm_plan"]
     slots: list[LLMSlot] = [
         "llm_front",
         "llm_eval",

@@ -54,7 +54,9 @@ from interview.providers.base import (
     TTSUsage,
 )
 
-Slot = Literal["llm_front", "llm_eval", "llm_live_eval", "llm_report", "llm_fallback", "stt", "tts"]
+Slot = Literal[
+    "llm_front", "llm_eval", "llm_live_eval", "llm_report", "llm_plan", "llm_fallback", "stt", "tts"
+]
 
 # 调用方没有指定 usage_role 时，按 slot 推断
 DEFAULT_USAGE_ROLES: Mapping[Slot, UsageRole] = {
@@ -62,6 +64,7 @@ DEFAULT_USAGE_ROLES: Mapping[Slot, UsageRole] = {
     "llm_eval": UsageRole.EVAL,
     "llm_live_eval": UsageRole.EVAL,
     "llm_report": UsageRole.REPORT,
+    "llm_plan": UsageRole.PLAN,
     "stt": UsageRole.ASR,
     "tts": UsageRole.TTS,
 }
