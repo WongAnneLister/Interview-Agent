@@ -8,6 +8,7 @@ import pytest
 
 from interview.domain.turn_intents import (
     TurnKeywords,
+    clean_english_transcript,
     ends_with_done,
     is_backchannel,
     is_clarify_request,
@@ -188,3 +189,19 @@ def test_backchannels(text: str) -> None:
 )
 def test_not_backchannels(text: str) -> None:
     assert not is_backchannel(text)
+
+
+@pytest.mark.parametrize(
+    ("raw", "cleaned"),
+    [
+        ("嗯ん うん。", ""),
+        ("啊？", ""),
+        ("嗯，hi，I'm Wang. I have four years。", "hi, I'm Wang. I have four years."),
+        ("嗯 Actually that is a silent error", "Actually that is a silent error"),
+        ("That is a.  诶，30 people team", "That is a. 30 people team"),
+        ("我们用了 Redis", "我们用了 Redis"),  # 真内容的中文保留
+        ("In our B to B system, I use RabbitMQ", "In our B to B system, I use RabbitMQ"),
+    ],
+)
+def test_clean_english_transcript(raw: str, cleaned: str) -> None:
+    assert clean_english_transcript(raw) == cleaned

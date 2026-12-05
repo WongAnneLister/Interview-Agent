@@ -161,3 +161,22 @@ def is_backchannel(text: str, keywords: TurnKeywords | None = None) -> bool:
     for phrase in (keywords or default_keywords()).backchannel:  # 已按长度从长到短排好
         rest = rest.replace(phrase, "")
     return not rest
+
+
+# 英文面试的转写清理（C55）：候选人夹杂的中文语气词被自动语种识别成“嗯ん うん。”“呃，天”这类字符，
+# 面试官和评估模型会把它们当成内容去理解。只去掉日文假名和单独的语气字，其余中文保留（可能是真内容）
+_KANA = re.compile(r"[぀-ヿㇰ-ㇿｦ-ﾟ]+")
+_ZH_FILLER = re.compile(r"(?<![一-鿿])[嗯呃诶欸啊哦噢唉额哎](?![一-鿿])")
+_ZH_PUNCT = str.maketrans(
+    {"，": ", ", "。": ". ", "？": "? ", "！": "! ", "、": ", ", "；": "; ", "：": ": "}
+)
+_SPACES = re.compile(r"\s+")
+_ORPHAN_PUNCT = re.compile(r"(^|(?<=[.?!,;:]))\s*[,.;:]+")
+
+
+def clean_english_transcript(text: str) -> str:
+    """去掉英文面试转写里的假名和单独的中文语气字，中文标点换成英文标点；全是语气字时返回空串。"""
+    cleaned = _ZH_FILLER.sub(" ", _KANA.sub(" ", text)).translate(_ZH_PUNCT)
+    cleaned = _ORPHAN_PUNCT.sub(r"\1", _SPACES.sub(" ", cleaned)).strip()
+    cleaned = re.sub(r"\s+([,.?!;:])", r"\1", cleaned)
+    return cleaned if any(char.isalnum() for char in cleaned) else ""

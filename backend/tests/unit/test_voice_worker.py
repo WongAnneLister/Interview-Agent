@@ -102,7 +102,7 @@ def message(text: str) -> llm.ChatMessage:
     return llm.ChatMessage(role="user", content=[text])
 
 
-def make_agent() -> tuple[InterviewAgent, MagicMock, FakeWall]:
+def make_agent(language: Language = Language.ZH) -> tuple[InterviewAgent, MagicMock, FakeWall]:
     wall = FakeWall()
     driver = MagicMock()
     agent = InterviewAgent(
@@ -111,6 +111,7 @@ def make_agent() -> tuple[InterviewAgent, MagicMock, FakeWall]:
         on_ended=AsyncMock(),
         turn=TurnSettings.model_validate({}),
         keywords=default_keywords(),
+        language=language,
     )
     agent._driver = driver  # pyright: ignore[reportPrivateUsage]  # on_enter 需要真实会话，这里直接装上
     return agent, driver, wall
@@ -131,6 +132,19 @@ async def test_final_transcript_goes_to_driver_with_speech_start() -> None:
     wall.now = 110.0
     await agent.on_user_turn_completed(llm.ChatContext.empty(), message("还有缓存。"))
     driver.user_turn.assert_called_with("还有缓存。", 10_000, 10_000)
+
+
+async def test_english_turns_drop_chinese_fillers_and_kana() -> None:
+    # 首场真人英文面试：“嗯ん うん。”被当成一轮回答交给评估（C55）
+    agent, driver, _ = make_agent(Language.EN)
+    await agent.on_user_turn_completed(llm.ChatContext.empty(), message("嗯ん うん。"))
+    driver.user_turn.assert_not_called()
+    await agent.on_user_turn_completed(llm.ChatContext.empty(), message("嗯，I use RabbitMQ。"))
+    assert driver.user_turn.call_args.args[0] == "I use RabbitMQ."
+    # 中文面试不清理
+    agent, driver, _ = make_agent()
+    await agent.on_user_turn_completed(llm.ChatContext.empty(), message("嗯，用了 Redis。"))
+    assert driver.user_turn.call_args.args[0] == "嗯，用了 Redis。"
 
 
 async def test_empty_transcript_is_ignored() -> None:

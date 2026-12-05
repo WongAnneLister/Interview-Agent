@@ -69,7 +69,7 @@ from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from interview.config import Settings, TurnSettings, get_settings
-from interview.db.models import TurnMetric, UsageRole
+from interview.db.models import Language, TurnMetric, UsageRole
 from interview.db.scope import bind_user
 from interview.db.session import create_engine, make_sessionmaker
 from interview.domain.orchestrator import InterviewOrchestrator
@@ -85,6 +85,7 @@ from interview.domain.report import ReportRunner, request_report
 from interview.domain.state_machine import InterviewState, Phase
 from interview.domain.turn_intents import (
     TurnKeywords,
+    clean_english_transcript,
     ends_with_done,
     is_backchannel,
     load_keywords,
@@ -309,6 +310,7 @@ class InterviewAgent(Agent):
         events: VoiceEvents | None = None,
         recorder: TurnRecorder | None = None,
         recording: SessionRecording | None = None,
+        language: Language = Language.ZH,
     ) -> None:
         super().__init__(instructions="interview")  # pyright: ignore[reportUnknownMemberType]
         self._clock = clock
@@ -319,6 +321,7 @@ class InterviewAgent(Agent):
         self._events = events
         self._recorder = recorder
         self._recording = recording
+        self._language = language
         self._session: AgentSession[None] | None = None
         self._done_requested = False  # 本轮已经因为“我说完了”提前结束过
         self._driver: VoiceDriver | None = None
@@ -429,6 +432,12 @@ class InterviewAgent(Agent):
         started, self._speech_started_ms = self._speech_started_ms, None
         overlapped, self._overlapped = self._overlapped, False
         self._done_requested = False
+        if self._language == Language.EN:
+            # 去掉中文语气字、日文假名（C55）；整句只有语气字时不算一轮回答
+            text = clean_english_transcript(text)
+            if not text and self._driver is not None:
+                log.info("voice_filler_ignored")
+                return
         if not text or self._driver is None:
             return
         if overlapped and is_backchannel(text, self._keywords):
@@ -669,6 +678,7 @@ async def entrypoint(ctx: JobContext) -> None:
         events=events,
         recorder=recorder,
         recording=job.recording,
+        language=meta.language,
     )
     job.agent = agent
     session = AgentSession[None](
