@@ -54,11 +54,12 @@ def test_summary_and_markdown() -> None:
     assert "完成率 50%" in md and "误打断 1 次" in md and "worker 没进房间" in md
 
 
-def test_split_in_half_breaks_at_a_sentence_end() -> None:
+def test_split_in_half_breaks_mid_sentence() -> None:
     from evals.voice_run import split_in_half
 
+    # 不断在句末：模拟半句话里的停顿
     assert split_in_half("I built it. It was fast. We shipped it.") == (
-        "I built it.",
-        "It was fast. We shipped it.",
+        "I built it. It",
+        "was fast. We shipped it.",
     )
     assert split_in_half("one two three four") == ("one two", "three four")

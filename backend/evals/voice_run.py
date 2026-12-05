@@ -71,26 +71,39 @@ BARGE_IN = {
     "zh": "不好意思，我能补充一点吗？",
 }
 HANDED_BACK = {"listening", "waiting"}
+SETTLE_S = 1.0  # 回到 listening 后稳定这么久才算面试官说完
 
 log = structlog.get_logger(__name__)
 
 
 def split_in_half(text: str) -> tuple[str, str]:
-    """在中间附近的句末断开（停顿测试）；只有一句时按空格 / 逗号断开。"""
-    sentences = [s for s in re.split(r"(?<=[.!?。！？])\s*", text) if s]
-    if len(sentences) >= 2:
-        middle = len(sentences) // 2
-        return " ".join(sentences[:middle]), " ".join(sentences[middle:])
-    words = text.split(" ")
+    """在中间附近断开，且不断在句末：模拟边想边说时半句话里的停顿。
+
+    句末停 2 秒以上，英文模式本来就算说完，不是这项要测的。
+    """
+    words = text.split()
     middle = max(1, len(words) // 2)
+    while middle < len(words) - 1 and re.search(r"[.!?。！？]$", words[middle - 1]):
+        middle += 1
     return " ".join(words[:middle]), " ".join(words[middle:])
 
 
 async def wait_interviewer_turn(candidate: VoiceCandidate, timeout_s: float) -> bool:
-    """等面试官说完一段并把话轮交回：先进入 speaking，再回到 listening / waiting。"""
+    """等面试官说完一段并把话轮交回：先进入 speaking，再回到 listening / waiting 并稳定 SETTLE_S。
+
+    开场的 AI 声明和开场白之间、过渡语和正文之间，状态会短暂回到 listening，不能当成说完了。
+    """
     if not await candidate.wait_state(lambda s: s == "speaking", timeout_s):
         return False
-    return await candidate.wait_state(lambda s: s in HANDED_BACK, timeout_s)
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        remaining = deadline - time.monotonic()
+        if not await candidate.wait_state(lambda s: s in HANDED_BACK, remaining):
+            return False
+        await asyncio.sleep(SETTLE_S)
+        if candidate.state in HANDED_BACK or candidate.ended.is_set():
+            return True
+    return False
 
 
 async def interrupt_while_speaking(
@@ -141,7 +154,8 @@ async def drive(
         else:
             await candidate.say(answer)
         if behavior == "backchannel":
-            stopped = await interrupt_while_speaking(candidate, BACKCHANNEL[language], 1.0)
+            # 开口 2 秒后再插：过渡语（“Mm-hmm.”）很短，太早会插在过渡语和正文之间
+            stopped = await interrupt_while_speaking(candidate, BACKCHANNEL[language], 2.0)
             result.checks.append(check_backchannel(stopped))
         elif behavior == "barge_in":
             stopped = await interrupt_while_speaking(candidate, BARGE_IN[language], 1.5)
