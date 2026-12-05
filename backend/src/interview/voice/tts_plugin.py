@@ -122,3 +122,8 @@ class _Stream(tts.SynthesizeStream):
                     output_emitter.push(chunk)
         except ProviderError as exc:
             raise to_api_error(exc) from exc
+        except asyncio.CancelledError:
+            # 被打断：厂商连接已断开（协议没有取消指令），趁候选人说话时先建好下一条，
+            # 面试官下一句就不用再等建连（C9）
+            owner.prewarm()
+            raise

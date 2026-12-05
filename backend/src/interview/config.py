@@ -206,6 +206,10 @@ class ProviderRoleSettings(BaseSettings):
 class LLMFrontSettings(ProviderRoleSettings):
     model_config = _config("LLM_FRONT_")
 
+    # 读超时：第一个片段迟迟不来时多久切备用。原来用默认 30 秒，偶发卡住时候选人要沉默半分钟（C7）；
+    # 实测首 token P95 2.1–2.6 秒，留出余量取 6 秒。流式中途的片段间隔也受它约束
+    timeout_s: float = Field(default=6.0, gt=0)
+
     # 前台要低延迟，默认关闭思考（百炼参数）；配置了 LLM_FRONT_EXTRA_BODY 时整体替换
     extra_body: dict[str, Any] = Field(default_factory=lambda: {"enable_thinking": False})
 
@@ -278,6 +282,9 @@ class TTSSettings(ProviderRoleSettings):
     model_config = _config("TTS_")
 
     voice: str = ""  # 默认音色，调用时传入的 voice 优先
+    # 等服务端消息的超时。Qwen-TTS Realtime 偶发十几秒没消息（C9）：超时后 LiveKit 在还没播出声音时
+    # 自动重试一次，所以缩短它能直接缩短卡住时的沉默；首包 P95 约 1 秒
+    timeout_s: float = Field(default=5.0, gt=0)
     voice_en: str = ""  # 英文面试的音色；空 = 用 voice
     # 英文面试额外的厂商参数，合并在 extra_body 之上（如 {"speech_rate": 1.0}：
     # 给非母语候选人的英文语速比中文慢一些，PR-37）

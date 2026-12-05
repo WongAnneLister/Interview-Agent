@@ -180,3 +180,11 @@ def test_report_settings_require_positive_values(
     monkeypatch.setenv(name, "0")
     with pytest.raises(ConfigError, match=name):
         load_settings(env_file=None)
+
+
+def test_front_and_tts_timeouts_are_short_by_default() -> None:
+    # C7：面试官模型卡住时 6 秒就切备用（原来 30 秒）；C9：合成卡住 5 秒就重试（原来 10 秒）
+    from interview.config import LLMFrontSettings, TTSSettings
+
+    assert LLMFrontSettings.model_construct().timeout_s == 6.0
+    assert TTSSettings.model_construct().timeout_s == 5.0

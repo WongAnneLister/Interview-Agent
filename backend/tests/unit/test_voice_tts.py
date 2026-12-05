@@ -70,6 +70,8 @@ async def test_close_mid_speech_cancels_provider_stream() -> None:
     await anext(stream)
     await stream.aclose()  # 候选人打断
     assert fake.cancelled == 1
+    await asyncio.sleep(0)
+    assert fake.warmups == 1  # 打断后先建好下一条连接（C9）
 
 
 async def test_unavailable_provider_is_retried_before_any_audio() -> None:
