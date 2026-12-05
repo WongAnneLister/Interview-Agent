@@ -1801,6 +1801,9 @@
             "title": "Identity",
             "type": "string"
           },
+          "language": {
+            "$ref": "#/components/schemas/Language"
+          },
           "room": {
             "title": "Room",
             "type": "string"
@@ -1819,7 +1822,8 @@
           "token",
           "room",
           "identity",
-          "expires_at"
+          "expires_at",
+          "language"
         ],
         "title": "VoiceSessionOut",
         "type": "object"

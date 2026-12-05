@@ -121,6 +121,7 @@ function VoiceRoom({ id }: { id: string }) {
       ) : inRoom ? (
         <InterviewPanel
           session={room.session}
+          language={room.language}
           connected={live}
           level={<LevelMeter level={room.muted ? 0 : level} />}
           muted={room.muted}

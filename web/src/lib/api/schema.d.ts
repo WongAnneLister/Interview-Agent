@@ -1027,6 +1027,7 @@ export interface components {
             expires_at: string;
             /** Identity */
             identity: string;
+            language: components["schemas"]["Language"];
             /** Room */
             room: string;
             /** Token */

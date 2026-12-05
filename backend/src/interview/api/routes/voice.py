@@ -18,7 +18,7 @@ from pydantic import BaseModel
 from interview.api.deps import CurrentUserId, DbSession, get_resources
 from interview.api.errors import ConflictError, NotFoundError
 from interview.api.resources import Resources
-from interview.db.models import InterviewStatus
+from interview.db.models import InterviewStatus, Language
 from interview.domain.plan import InterviewRepository
 from interview.voice.session import candidate_token
 
@@ -34,6 +34,8 @@ class VoiceSessionOut(BaseModel):
     room: str
     identity: str
     expires_at: datetime
+    # 面试语言：前端据此显示要说的英文/中文口令（界面本身仍是中文，PR-37）
+    language: Language
 
 
 @router.post("/{interview_id}/session")
@@ -68,4 +70,5 @@ async def create_voice_session(
         room=issued.room,
         identity=issued.identity,
         expires_at=issued.expires_at,
+        language=interview.language,
     )

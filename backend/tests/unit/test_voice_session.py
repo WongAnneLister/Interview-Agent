@@ -161,7 +161,8 @@ async def test_session_issues_token_for_joinable_interview(
     response = await api.client.post(URL)
     assert response.status_code == 200
     body = response.json()
-    assert set(body) == {"url", "token", "room", "identity", "expires_at"}
+    assert set(body) == {"url", "token", "room", "identity", "expires_at", "language"}
+    assert body["language"] == "zh"
     assert body["url"] == "ws://127.0.0.1:7880"
     assert body["room"] == f"interview-{INTERVIEW_ID}"
     claims = verify(api.settings.livekit).verify(body["token"])

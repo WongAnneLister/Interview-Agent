@@ -59,8 +59,15 @@ function Orb({ activity }: { activity: VoiceActivity | null }) {
   );
 }
 
+// 可以直接说出口的口令，跟随面试语言（界面其余文字仍是中文，PR-37）
+const spokenHints = {
+  zh: "没听清可以直接说“请再说一遍”；想一想时说“我想一下”，说完了可以说“我说完了”。",
+  en: "没听清可以直接说 “Could you repeat that?”，没听懂说 “Could you say it more simply?”；想一想时说 “Let me think”，说完了说 “That's all”。",
+} as const;
+
 type Props = {
   session: VoiceSession;
+  language?: "zh" | "en";
   connected: boolean;
   level: React.ReactNode;
   muted: boolean;
@@ -73,6 +80,7 @@ type Props = {
 
 export function InterviewPanel({
   session,
+  language = "zh",
   connected,
   level,
   muted,
@@ -115,9 +123,7 @@ export function InterviewPanel({
         <p role="status" className={`font-serif text-2xl ${session.activity === "thinking" ? "text-warn" : "text-ink"}`}>
           {session.activity ? activityLabels[session.activity] : "面试官马上就到"}
         </p>
-        <p className="text-sm text-muted">
-          没听清可以直接说“请再说一遍”；想一想时说“我想一下”，说完了可以说“我说完了”。
-        </p>
+        <p className="text-sm text-muted">{spokenHints[language]}</p>
         <div className="flex w-full max-w-xs flex-col gap-2">
           {level}
           <span className="text-xs text-faint">{muted ? "你的麦克风已静音" : "你的麦克风"}</span>

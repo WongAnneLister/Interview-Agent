@@ -73,6 +73,8 @@ export function useVoiceRoom(id: string) {
   const [muted, setMuted] = useState(false);
   const [commandError, setCommandError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  // 面试语言（取 token 时一起返回）：英文面试的口令提示用英文
+  const [language, setLanguage] = useState<"zh" | "en">("zh");
   const room = useRef<Room | null>(null);
   const micRef = useRef<LocalAudioTrack | null>(null);
   const generation = useRef(0); // 卸载或离开后，进行中的 join 不再改状态
@@ -182,6 +184,7 @@ export function useVoiceRoom(id: string) {
       const track = await acquireMic();
       const issued = await createVoiceSession(id);
       if (stale()) return;
+      setLanguage(issued.language);
       next
         .on(RoomEvent.ConnectionStateChanged, (state) => {
           if (stale()) return;
@@ -279,6 +282,7 @@ export function useVoiceRoom(id: string) {
   return {
     phase,
     error,
+    language,
     micTrack: mic?.mediaStreamTrack ?? null,
     canPlayAudio,
     peers,
