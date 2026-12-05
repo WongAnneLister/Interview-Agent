@@ -2,10 +2,11 @@
 
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { InterviewPanel } from "@/components/voice/InterviewPanel";
 import { buttonPrimary, buttonSecondary } from "@/lib/styles";
+import { secondsLeft } from "@/lib/voice/reconnect";
 import { useMicLevel } from "@/lib/voice/useMicLevel";
 import { useVoiceRoom, type VoicePhase } from "@/lib/voice/useVoiceRoom";
 
@@ -15,6 +16,7 @@ const phaseLabels: Record<VoicePhase, string> = {
   joining: "正在进入…",
   connected: "通话中",
   reconnecting: "网络不稳，正在重连…",
+  rejoining: "网络断了，正在重新进入…",
   left: "已离开",
   failed: "连接失败",
 };
@@ -43,14 +45,31 @@ function LevelMeter({ level }: { level: number }) {
   );
 }
 
+// 断线期间的提示：面试已暂停、计时冻结，倒计时到 0 前回来就能接着面
+function AwayBanner({ since }: { since: number }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return (
+    <p role="status" className="border-l-2 border-warn pl-3 text-sm text-warn-ink">
+      网络断了，面试已暂停，正在重连（还剩 {secondsLeft(since, now)} 秒）。
+      时限内连回来会接着当前这道题继续。
+    </p>
+  );
+}
+
 function VoiceRoom({ id }: { id: string }) {
   const room = useVoiceRoom(id);
   const level = useMicLevel(room.micTrack);
-  const inRoom = room.phase === "connected" || room.phase === "reconnecting";
+  const inRoom =
+    room.phase === "connected" || room.phase === "reconnecting" || room.phase === "rejoining";
+  const away = room.phase === "reconnecting" || room.phase === "rejoining";
   const busy = room.phase === "joining";
   const live = room.phase === "connected";
   const router = useRouter();
-  const ended = room.session.ended;
+  const ended = room.session.ended || room.over;
   const report = `/interviews/${encodeURIComponent(id)}/report`;
   const guarded = inRoom && !ended; // 面试进行中：离开页面要确认
 
@@ -78,7 +97,7 @@ function VoiceRoom({ id }: { id: string }) {
         <p role="status" className="flex items-center gap-2 text-sm text-muted">
           <span
             className={`size-2 rounded-full ${
-              live ? "bg-accent" : room.phase === "reconnecting" || busy ? "bg-warn" : "bg-faint"
+              live ? "bg-accent" : away || busy ? "bg-warn" : "bg-faint"
             }`}
           />
           {phaseLabels[room.phase]}
@@ -89,6 +108,8 @@ function VoiceRoom({ id }: { id: string }) {
           )}
         </p>
       </header>
+
+      {away && room.awaySince !== null && <AwayBanner since={room.awaySince} />}
 
       {inRoom && !room.canPlayAudio && (
         <div className="flex flex-wrap items-center justify-between gap-3 border-l-2 border-warn pl-3">
@@ -145,7 +166,7 @@ function VoiceRoom({ id }: { id: string }) {
             <li className="border-b border-line py-4">
               <p className="text-ink">找个安静的地方</p>
               <p className="mt-1 text-sm text-muted">
-                背景噪音会影响识别。中途离开后暂时不能接着这一场继续。
+                背景噪音会影响识别。中途断开的话，60 秒内回来可以接着这一场继续。
               </p>
             </li>
           </ul>
