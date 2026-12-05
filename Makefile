@@ -161,7 +161,7 @@ eval:
 	$(UV) python -m evals.run $(args)
 
 # 语音层评测（PR-38）：模拟候选人进真实语音房间面试。需要先运行 make tunnel、make livekit、make worker；
-# 按真实时间跑，默认 2 场依次约 30 分钟。args 例：args="--personas non_native"
+# 按真实时间跑，默认一场“英语非母语”约 5 分钟、0.2 元（候选人用 macOS say 发声）。args 例：args="--personas average,non_native"
 eval-voice:
 	PYTHONPATH=tools $(UV) python -m evals.voice_run $(args)
 
