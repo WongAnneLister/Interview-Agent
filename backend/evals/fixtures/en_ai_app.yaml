@@ -1,0 +1,31 @@
+id: en_ai_app
+name: 英文 AI 应用开发
+type: technical
+style: gentle
+language: en
+jd: |
+  AI Application Engineer (LLM Agents)
+  Responsibilities:
+  1. Build LLM-powered agents for customer support and internal operations, from prototype to production.
+  2. Design retrieval (RAG) pipelines: document ingestion, chunking, embeddings, ranking and evaluation.
+  3. Make agents safe and reliable: tool permissions, human handoff, guardrails and monitoring.
+  4. Measure quality and cost with offline evaluation sets and production metrics.
+  Requirements:
+  1. 3+ years of software engineering, with Python as a main language.
+  2. Hands-on experience with LLM APIs and frameworks such as LangChain or LangGraph.
+  3. Practical knowledge of vector search and retrieval evaluation.
+  4. Experience shipping services with APIs, logging and observability.
+  5. Able to explain technical trade-offs clearly in English.
+resume: |
+  Liu Ning | Software Engineer (AI Applications) | 4 years
+  Experience
+  2024.02–present  Harbor Retail, Software Engineer
+  - Built a customer-support agent with LangGraph that answers order and refund questions and
+    hands off to a human when confidence is low; it resolves about 45% of tickets on its own.
+  - Added tool permission checks and an approval step for refunds over $50.
+  2021.07–2024.01  Cloudmesh Networks, Software Engineer
+  - Built an AIOps assistant: alerts are matched to runbooks with RAG over 3,000 internal documents;
+    mean time to find the right runbook fell from about 2 hours to 10 minutes.
+  - Tuned chunk size and top-k with a 200-question evaluation set; answer accuracy rose from 62% to 81%.
+  Skills: Python, LangChain, LangGraph, FastAPI, PostgreSQL + pgvector, Elasticsearch, Prometheus
+  Education: B.Eng. Software Engineering, Sichuan University, 2021

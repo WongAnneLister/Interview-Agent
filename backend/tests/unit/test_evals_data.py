@@ -8,8 +8,8 @@ import pytest
 
 from evals.data import load_fixtures, load_personas, select
 
-PERSONAS = {"strong", "average", "weak", "nervous", "verbose", "adversarial"}
-FIXTURES = {"backend", "ai_app", "frontend", "data", "voice_agent"}
+PERSONAS = {"strong", "average", "weak", "nervous", "verbose", "adversarial", "non_native"}
+FIXTURES = {"backend", "ai_app", "frontend", "data", "voice_agent", "en_backend", "en_ai_app"}
 
 
 def test_all_personas_and_fixtures_load() -> None:
@@ -20,6 +20,10 @@ def test_all_personas_and_fixtures_load() -> None:
     assert personas["adversarial"].adversarial
     assert personas["nervous"].think_ratio > 0
     assert personas["verbose"].style is not None
+    # 英语非母语人设只和英文材料配对（PR-37）
+    assert personas["non_native"].fits(fixtures["en_backend"])
+    assert not personas["non_native"].fits(fixtures["backend"])
+    assert personas["average"].fits(fixtures["en_ai_app"])
 
 
 def test_id_must_match_file_name(tmp_path: Path) -> None:

@@ -1,0 +1,32 @@
+id: en_backend
+name: 英文后端开发
+type: technical
+style: gentle
+language: en
+jd: |
+  Senior Backend Engineer (Marketplace Integrations)
+  Responsibilities:
+  1. Design and build the order pipeline that syncs orders, inventory and shipments with
+     marketplaces such as Amazon, Walmart and eBay.
+  2. Keep high-volume asynchronous processing reliable: queues, retries, idempotency and monitoring.
+  3. Own production issues end to end: alerting, debugging, incident reviews and fixes.
+  4. Work with product and operations teams on API changes and new marketplace launches.
+  Requirements:
+  1. 4+ years of backend development in Python, Go or Java.
+  2. Solid experience with relational databases (PostgreSQL or MySQL) and data modelling.
+  3. Hands-on experience with message queues (Kafka, RabbitMQ or SQS) and retry/idempotency design.
+  4. Experience running services in the cloud (AWS preferred) with metrics, logs and tracing.
+  5. Clear communication in English with distributed teams.
+resume: |
+  Chen Yu | Backend Engineer | 5 years
+  Experience
+  2023.04–present  Northbridge Commerce, Backend Engineer (Order Platform)
+  - Built a template-method pipeline that unified validation and SKU mapping for 9 marketplaces;
+    onboarding a new marketplace dropped from 3 weeks to 4 days.
+  - Run the order sync service: about 35,000 orders a day, Python + PostgreSQL + RabbitMQ.
+  - Added an outbox table and idempotency keys; duplicate shipments fell from ~40 a month to 0.
+  2020.07–2023.03  Brightlane Logistics, Software Engineer
+  - Built a tracking-event ingestion service on AWS (SQS, Lambda, DynamoDB), 2 million events a day.
+  - Cut P95 latency of the tracking API from 800 ms to 120 ms with caching and query tuning.
+  Skills: Python, Go, PostgreSQL, Redis, RabbitMQ, AWS, Docker, Grafana
+  Education: B.Sc. Computer Science, Wuhan University, 2020

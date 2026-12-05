@@ -26,6 +26,10 @@ class Persona(BaseModel):
     think_pause_s: tuple[float, float] = (8.0, 15.0)
     style: InterviewStyle | None = None  # 覆盖 fixture 的面试风格（冗长人设用压力面）
     adversarial: bool = False
+    language: Language | None = None  # 只和这种语言的材料配对（如英语非母语人设只跑英文材料）
+
+    def fits(self, fixture: Fixture) -> bool:
+        return self.language is None or self.language == fixture.language
 
     @model_validator(mode="after")
     def check_ranges(self) -> Persona:

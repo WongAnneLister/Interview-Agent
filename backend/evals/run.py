@@ -123,7 +123,12 @@ async def run(argv: list[str] | None = None) -> int:
 
         sessions = list(
             await asyncio.gather(
-                *(one(fixtures_all[f], personas_all[p]) for f in fixtures for p in personas)
+                *(
+                    one(fixtures_all[f], personas_all[p])
+                    for f in fixtures
+                    for p in personas
+                    if personas_all[p].fits(fixtures_all[f])
+                )
             )
         )
         stability: Stability | None = None
