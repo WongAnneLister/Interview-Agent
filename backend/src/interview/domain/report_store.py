@@ -8,12 +8,20 @@ from datetime import UTC, datetime
 from sqlalchemy import delete, func, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from interview.db.models import Evaluation, EvaluationPhase, Report, ReportStatus, Turn, TurnRole
+from interview.db.models import (
+    Evaluation,
+    EvaluationPhase,
+    Language,
+    Report,
+    ReportStatus,
+    Turn,
+    TurnRole,
+)
 from interview.db.repository import UserScopedRepository
 from interview.db.scope import bind_user
 from interview.domain.evaluator import TranscriptTurn
 from interview.domain.orchestrator_store import InterviewNotFound, TurnRepository, plan_from_row
-from interview.domain.plan import InterviewPlan, PlanRepository
+from interview.domain.plan import InterviewPlan, InterviewRepository, PlanRepository
 from interview.domain.report_models import QuestionReviewResult, ReportBody
 from interview.observability.tracing import span
 
@@ -45,6 +53,12 @@ class ReportStore:
             async with self.sm() as session:
                 await ReportRepository(session, self.user_id).pending(self.interview_id)
                 await session.commit()
+
+    async def language(self) -> Language:
+        """面试语言：英文面试的报告用英文提示词、英文写（PR-37）。"""
+        async with self.sm() as session:
+            row = await InterviewRepository(session, self.user_id).get(self.interview_id)
+            return row.language if row is not None else Language.ZH
 
     async def load(self) -> tuple[InterviewPlan, dict[str, list[TranscriptTurn]]]:
         with span("report.store.load", interview_id=str(self.interview_id), role="report"):

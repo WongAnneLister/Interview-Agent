@@ -14,7 +14,7 @@ import structlog
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from interview.config import ReportSettings
-from interview.db.models import TurnRole, UsageRole
+from interview.db.models import Language, TurnRole, UsageRole
 from interview.domain.plan import InterviewPlan, Question
 from interview.domain.report_models import (
     REPORT_DISCLAIMER as REPORT_DISCLAIMER,
@@ -87,10 +87,40 @@ class _Progress:
     degraded: int = 0
 
 
+@dataclass(frozen=True, slots=True)
+class ReportTexts:
+    """报告里由代码写的固定文字，跟随面试语言（PR-37）。"""
+
+    not_assessed: str
+    not_assessed_score: str  # 汇总提示词输入里“没有得分”的写法
+    scored: str
+    summary_unavailable: str
+
+
+REPORT_TEXTS = {
+    Language.ZH: ReportTexts(
+        not_assessed="本场未考察到",
+        not_assessed_score="未考察到",
+        scored="得分 {score} 分，详见各题反馈",
+        summary_unavailable="报告汇总暂不可用，请参考各题反馈并优先练习缺失要点。",
+    ),
+    Language.EN: ReportTexts(
+        not_assessed="Not assessed in this interview.",
+        not_assessed_score="not assessed",
+        scored="Scored {score}; see the per-question feedback.",
+        summary_unavailable=(
+            "The summary is not available right now. Please read the per-question feedback "
+            "and practise the missing points first."
+        ),
+    ),
+}
+
+
 def competency_reviews(
-    plan: InterviewPlan, questions: list[QuestionReview]
+    plan: InterviewPlan, questions: list[QuestionReview], language: Language = Language.ZH
 ) -> list[CompetencyReview]:
     """按能力项汇总各题得分（离线评测的稳定性重跑也用它）。"""
+    texts = REPORT_TEXTS[language]
     result: list[CompetencyReview] = []
     for competency in plan.competencies:
         items = [q for q in questions if q.competency == competency.name and q.score is not None]
@@ -101,7 +131,9 @@ def competency_reviews(
                 name=competency.name,
                 weight=competency.weight,
                 score=score,
-                conclusion="本场未考察到" if score is None else f"得分 {score} 分，详见各题反馈",
+                conclusion=texts.not_assessed
+                if score is None
+                else texts.scored.format(score=score),
                 evidence=[quote for q in items for quote in q.evidence]
                 if score is not None
                 else [],
@@ -130,6 +162,8 @@ async def _generate(
 ) -> tuple[int, int]:
     await store.pending()
     plan, turns = await store.load()
+    language = await store.language()
+    texts = REPORT_TEXTS[language]
     progress.questions = sum(
         any(t.role == TurnRole.CANDIDATE for t in turns.get(q.id, [])) for q in plan.questions
     )
@@ -138,8 +172,10 @@ async def _generate(
     degraded: list[str] = []
     failures: list[Exception] = []
     library = get_prompt_library()
-    question_version = library.get("report_question").meta.version
-    summary_version = library.get("report_summary").meta.version
+    question_id = library.localized_id("report_question", language.value)
+    summary_id = library.localized_id("report_summary", language.value)
+    question_version = library.get(question_id).meta.version
+    summary_version = library.get(summary_id).meta.version
 
     async def review(question: Question) -> QuestionReviewResult | None:
         question_turns = turns.get(question.id, [])
@@ -168,6 +204,7 @@ async def _generate(
                             question_turns,
                             interview_id=store.interview_id,
                             settings=settings,
+                            language=language,
                         )
                     result.retries = llm.calls - 1
                     result.latency_ms = int((time.perf_counter() - started) * 1000)
@@ -187,7 +224,7 @@ async def _generate(
                         asked=True,
                         provider=getattr(exc, "provider", "") or llm.last_provider,
                         model=getattr(exc, "model", "") or llm.last_model,
-                        prompt_version=f"report_question@{question_version}",
+                        prompt_version=f"{question_id}@{question_version}",
                         latency_ms=int((time.perf_counter() - started) * 1000),
                         retries=llm.calls - 1,
                         evidence_dropped=0,
@@ -220,7 +257,7 @@ async def _generate(
                     asked=True,
                     provider="",
                     model="",
-                    prompt_version=f"report_question@{question_version}",
+                    prompt_version=f"{question_id}@{question_version}",
                     latency_ms=int(questions_deadline_s(settings) * 1000),
                     retries=0,
                     evidence_dropped=0,
@@ -239,8 +276,8 @@ async def _generate(
         else QuestionReview(question_id=q.id, question=q.text, competency=q.competency, asked=False)
         for q, result in zip(plan.questions, reviews, strict=True)
     ]
-    competencies = competency_reviews(plan, questions)
-    overall = "报告汇总暂不可用，请参考各题反馈并优先练习缺失要点。"
+    competencies = competency_reviews(plan, questions, language)
+    overall = texts.summary_unavailable
     improvements = [
         q.missing_points[0]
         for q in sorted(
@@ -250,7 +287,7 @@ async def _generate(
     ][:3]
     model = next((f"{r.provider}/{r.model}" for r in results if r.provider and r.model), "")
     prompt = library.render(
-        "report_summary",
+        summary_id,
         structured_data=json.dumps(
             {
                 "competencies": [
@@ -258,7 +295,7 @@ async def _generate(
                         "name": c.name,
                         "description": source.description,
                         "weight": c.weight,
-                        "score": c.score if c.score is not None else "未考察到",
+                        "score": c.score if c.score is not None else texts.not_assessed_score,
                     }
                     for c, source in zip(competencies, plan.competencies, strict=True)
                 ],
@@ -291,7 +328,7 @@ async def _generate(
             )
         conclusions = {c.name: c.conclusion for c in summary.value.competencies}
         for c in competencies:
-            c.conclusion = conclusions[c.name] if c.score is not None else "本场未考察到"
+            c.conclusion = conclusions[c.name] if c.score is not None else texts.not_assessed
         overall, improvements = summary.value.overall, summary.value.top_improvements
         model = f"{summary.provider}/{summary.model}"
     except (ProviderError, StructuredOutputError):
@@ -308,7 +345,7 @@ async def _generate(
     await store.ready(
         body,
         model=model,
-        prompt_version=(f"report_question@{question_version}+report_summary@{summary_version}"),
+        prompt_version=f"{question_id}@{question_version}+{summary_id}@{summary_version}",
     )
     return len(results), len(degraded)
 

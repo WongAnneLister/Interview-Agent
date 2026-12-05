@@ -31,6 +31,7 @@ from interview.observability.pricing import PriceTable
 from interview.observability.tracing import LF, init_tracing, shutdown_tracing, span
 from interview.prompts.loader import (
     DATA_NOTICE,
+    DATA_NOTICE_EN,
     PromptError,
     PromptLibrary,
     as_data,
@@ -366,3 +367,24 @@ def test_lock_workflow(tmp_path: Path) -> None:
     assert check_lock(PromptLibrary(prompts), lock) == [
         "greet：提示词已删除但锁文件里还有，运行 make prompts-lock"
     ]
+
+
+def test_localized_id_picks_the_english_file_when_it_exists() -> None:
+    library = get_prompt_library()
+    assert library.localized_id("interviewer", "en") == "interviewer_en"
+    assert library.localized_id("interviewer", "zh") == "interviewer"
+    assert library.localized_id("plan_questions", "en") == "plan_questions"  # 没有英文版
+
+
+def test_english_prompts_get_an_english_data_notice() -> None:
+    library = get_prompt_library()
+    for prompt_id in (
+        "interviewer_en",
+        "evaluate_answer_en",
+        "report_question_en",
+        "report_summary_en",
+    ):
+        assert library.get(prompt_id).meta.language == "en"
+    rendered = library.render("report_summary_en", structured_data="{}")
+    system = rendered.messages[0]["content"]
+    assert DATA_NOTICE_EN in system and DATA_NOTICE not in system

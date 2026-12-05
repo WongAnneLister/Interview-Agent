@@ -19,9 +19,17 @@
     "version": 2,
     "hash": "a2e30f541052c635"
   },
+  "evaluate_answer_en": {
+    "version": 1,
+    "hash": "7c0c41b3f45ce1ce"
+  },
   "interviewer": {
     "version": 4,
     "hash": "8d482c6f768bd6f1"
+  },
+  "interviewer_en": {
+    "version": 1,
+    "hash": "d8e30716d762c1b5"
   },
   "jd_parse": {
     "version": 1,
@@ -35,9 +43,17 @@
     "version": 1,
     "hash": "67b014aaacb40839"
   },
+  "report_question_en": {
+    "version": 1,
+    "hash": "a4d8aa028755db83"
+  },
   "report_summary": {
     "version": 1,
     "hash": "1aa6f708983c3f1b"
+  },
+  "report_summary_en": {
+    "version": 1,
+    "hash": "f7dd0f966fbe54fe"
   },
   "resume_parse": {
     "version": 1,

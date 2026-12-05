@@ -15,7 +15,7 @@ from structlog.testing import capture_logs
 from test_api import exporter as exporter
 from test_api import make_settings
 
-from interview.db.models import NextAction, TurnRole, UsageRole
+from interview.db.models import Language, NextAction, TurnRole, UsageRole
 from interview.domain.evaluator import (
     MIN_QUOTE_CHARS,
     DraftEvidence,
@@ -644,3 +644,14 @@ async def test_streamed_result_records_the_backup_that_answered(
         await registry.aclose()
     assert (result.provider, result.model) == ("fake", "backup-flash")
     assert result.decision_ms is not None
+
+
+async def test_english_interview_uses_english_prompt_and_labels() -> None:
+    llm = scripted(reply_json(draft()))
+    data = INPUT.model_copy(update={"language": Language.EN})
+    await evaluate(llm, data, interview_id=INTERVIEW_ID)
+    system, user = llm.calls[0]["messages"]
+    assert system["content"].startswith("You are a back-office evaluator.")
+    assert "Do not lower scores for grammar" in system["content"]
+    assert f"Question: {QUESTION.text}" in user["content"]
+    assert f"{CANDIDATE_ID} | Candidate |" in user["content"]

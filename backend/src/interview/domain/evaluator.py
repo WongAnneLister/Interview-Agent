@@ -18,7 +18,7 @@ from typing import Literal, Self
 import structlog
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from interview.db.models import NextAction, TurnRole, UsageRole
+from interview.db.models import Language, NextAction, TurnRole, UsageRole
 from interview.domain.plan import PlanCompetency, Question
 from interview.domain.state_machine import DEFAULT
 from interview.observability.prometheus import counter
@@ -61,6 +61,7 @@ class EvaluationInput(BaseModel):
     follow_ups: int = Field(ge=0)
     max_follow_ups: int = Field(default=DEFAULT.max_follow_ups, ge=0)
     stage_remaining_ms: int = Field(ge=0)
+    language: Language = Language.ZH  # 英文面试用 evaluate_answer_en（PR-37）
 
     @model_validator(mode="after")
     def validate_turns(self) -> Self:
@@ -232,32 +233,59 @@ def validate_evidence(
     return kept, dropped
 
 
+_QUESTION_LABELS = {
+    Language.ZH: ("题目：", "能力项：", "能力项描述：", "好回答应包含的要点：", "备选追问方向："),
+    Language.EN: (
+        "Question: ",
+        "Competency: ",
+        "Competency description: ",
+        "Key points of a good answer:",
+        "Possible follow-up directions:",
+    ),
+}
+_ROLE_LABELS = {
+    Language.ZH: {TurnRole.INTERVIEWER: "面试官", TurnRole.CANDIDATE: "候选人"},
+    Language.EN: {TurnRole.INTERVIEWER: "Interviewer", TurnRole.CANDIDATE: "Candidate"},
+}
+
+
+def question_lines(question: Question, competency: PlanCompetency, language: Language) -> list[str]:
+    """题目、能力项和要点（实时评估与报告复评共用）。"""
+    q, name, description, points, _ = _QUESTION_LABELS[language]
+    return [
+        f"{q}{question.text}",
+        f"{name}{competency.name}",
+        f"{description}{competency.description}",
+        points,
+        *(f"- {point}" for point in question.key_points),
+    ]
+
+
 def _question_data(data: EvaluationInput) -> str:
+    follow_ups = _QUESTION_LABELS[data.language][4]
     lines = [
-        f"题目：{data.question.text}",
-        f"能力项：{data.competency.name}",
-        f"能力项描述：{data.competency.description}",
-        "好回答应包含的要点：",
-        *(f"- {point}" for point in data.question.key_points),
-        "备选追问方向：",
+        *question_lines(data.question, data.competency, data.language),
+        follow_ups,
         *(f"- {item}" for item in data.question.follow_ups),
     ]
     return "\n".join(lines)
 
 
-def _transcript(turns: Sequence[TranscriptTurn]) -> str:
-    labels = {TurnRole.INTERVIEWER: "面试官", TurnRole.CANDIDATE: "候选人"}
+def transcript_text(turns: Sequence[TranscriptTurn], language: Language = Language.ZH) -> str:
+    """每行 turn_id | 面试官/候选人 | 文本（英文面试用英文角色名）。"""
+    labels = _ROLE_LABELS[language]
     return "\n".join(f"{turn.turn_id} | {labels[turn.role]} | {turn.text}" for turn in turns)
 
 
 def _render(data: EvaluationInput, *, evidence_feedback: bool) -> RenderedPrompt:
-    return get_prompt_library().render(
-        PROMPT_ID,
+    library = get_prompt_library()
+    return library.render(
+        library.localized_id(PROMPT_ID, data.language.value),
         question_data=_question_data(data),
         follow_ups=data.follow_ups,
         max_follow_ups=data.max_follow_ups,
         stage_remaining_s=data.stage_remaining_ms // 1000,
-        transcript=_transcript(data.turns),
+        transcript=transcript_text(data.turns, data.language),
         evidence_feedback=evidence_feedback,
     )
 

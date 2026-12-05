@@ -7,8 +7,13 @@ import uuid
 from collections.abc import Sequence
 
 from interview.config import ReportSettings
-from interview.db.models import TurnRole, UsageRole
-from interview.domain.evaluator import TranscriptTurn, validate_evidence
+from interview.db.models import Language, UsageRole
+from interview.domain.evaluator import (
+    TranscriptTurn,
+    question_lines,
+    transcript_text,
+    validate_evidence,
+)
 from interview.domain.plan import PlanCompetency, Question
 from interview.domain.report_models import QuestionReviewDraft, QuestionReviewResult
 from interview.observability.tracing import span
@@ -26,23 +31,17 @@ async def review_question(
     *,
     interview_id: uuid.UUID,
     settings: ReportSettings,
+    language: Language = Language.ZH,
 ) -> QuestionReviewResult:
     started = time.perf_counter()
-    question_data = "\n".join(
-        [
-            f"题目：{question.text}",
-            f"能力项：{competency.name}",
-            f"能力项描述：{competency.description}",
-            "好回答应包含的要点：",
-            *(f"- {point}" for point in question.key_points),
-        ]
-    )
-    labels = {TurnRole.INTERVIEWER: "面试官", TurnRole.CANDIDATE: "候选人"}
-    transcript = "\n".join(f"{turn.turn_id} | {labels[turn.role]} | {turn.text}" for turn in turns)
+    question_data = "\n".join(question_lines(question, competency, language))
+    transcript = transcript_text(turns, language)
+    library = get_prompt_library()
+    prompt_id = library.localized_id("report_question", language.value)
 
     async def generate(evidence_feedback: bool) -> StructuredResult[QuestionReviewDraft]:
-        prompt = get_prompt_library().render(
-            "report_question",
+        prompt = library.render(
+            prompt_id,
             question_data=question_data,
             transcript=transcript,
             evidence_feedback=evidence_feedback,

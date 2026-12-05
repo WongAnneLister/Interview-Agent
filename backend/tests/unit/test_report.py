@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import delete
+from sqlalchemy import delete, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 from sqlite_helpers import create_tables
@@ -26,6 +26,7 @@ from interview.db.models import (
     Evaluation,
     EvaluationPhase,
     Interview,
+    Language,
     Plan,
     Report,
     ReportStatus,
@@ -35,6 +36,7 @@ from interview.db.models import (
     UsageRole,
     User,
 )
+from interview.db.scope import bind_user
 from interview.db.session import make_sessionmaker
 from interview.domain import report
 from interview.domain.orchestrator_store import EvaluationRepository, TurnRepository
@@ -84,7 +86,7 @@ class Script:
                 },
                 ensure_ascii=False,
             )
-        match = re.search(r"题目：(q[1-4])", content)
+        match = re.search(r"(?:题目：|Question: )(q[1-4])", content)
         assert match is not None
         key = match[1]
         self.calls[key] += 1
@@ -92,7 +94,7 @@ class Script:
             return "bad JSON"
         if self.calls[key] <= self.failures.get(key, 0):
             raise ProviderTimeout("timeout", provider="fake", model="eval")
-        turn_ids = re.findall(r"([0-9a-f-]{36}) \| 候选人 \|", content)
+        turn_ids = re.findall(r"([0-9a-f-]{36}) \| (?:候选人|Candidate) \|", content)
         return json.dumps(
             {
                 "score": {"q1": 5, "q2": 2, "q3": 3, "q4": 4}[key],
@@ -281,6 +283,30 @@ async def test_full_generation_averages_final_only_and_replaces_final(
     assert any(log["event"] == "report_ready" for log in logs)
     await harness.generate()
     assert len(await harness.evaluations()) == 4
+
+
+async def test_english_interview_report_uses_english_prompts(harness: ReportHarness) -> None:
+    async with harness.sm() as session:
+        bind_user(session.sync_session, USER)
+        await session.execute(
+            update(Interview).where(Interview.id == INTERVIEW_ID).values(language=Language.EN)
+        )
+        await session.commit()
+    prompts: list[str] = []
+    original = harness.script.reply
+
+    def spy(messages: Sequence[ChatMessage]) -> str:
+        prompts.append(messages[0]["content"])
+        return original(messages)
+
+    harness.script.reply = spy  # type: ignore[method-assign]
+    await harness.generate()
+    row = await harness.row()
+    assert row.prompt_version == "report_question_en@1+report_summary_en@1"
+    assert prompts and all("Write every text field in English" in p for p in prompts)
+    body = report.ReportBody.model_validate(row.summary_json)
+    missing = next(c for c in body.competencies if c.name == "未覆盖")
+    assert missing.conclusion == "Not assessed in this interview."
 
 
 async def test_unanswered_questions_skip_llm(harness: ReportHarness) -> None:
