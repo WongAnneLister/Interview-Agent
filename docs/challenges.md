@@ -696,5 +696,5 @@
   - 出题提示词把能力项写成“名称：描述；考察要点：…”，模型经常把整行抄进 `competency`，校验失败后整份重新出题。qwen3.8-flash 关思考时 4 次全部失败，max 关思考时失败一半。
   - 出题和简历解析、评测裁判共用 `LLM_EVAL`，换出题模型会连带改变裁判，评测结果不可比。
 - **修复**：能力项名称宽松匹配（`domain/plan.py` 的 `canonical_competency`），四种设置修复后都 4/4 成功；新增可选的 `LLM_PLAN_*`，不配置时回退到 `LLM_EVAL_*`；评测缓存简历 / JD 解析和出题结果。数字见 [findings](benchmarks/findings.md) 和 [optimizations](optimizations.md)。
-- **待决定**：出题和报告是否换成 qwen3.8-flash（关思考）。
-- **状态**：修复已完成，换模型待决定。
+- **决定**（2026-12-05）：出题和报告换成 qwen3.8-flash（关思考），本机 `.env` 设 `LLM_PLAN_*` 和 `LLM_REPORT_MODEL`；简历 / JD 解析和评测裁判仍用 `LLM_EVAL`（qwen3.8-max）。
+- **状态**：已解决；真实面试里的出题和报告质量待复核。
