@@ -431,3 +431,17 @@ async def test_late_recognition_corrects_before_or_after_the_turn_is_committed()
     await agent.on_user_turn_completed(llm.ChatContext.empty(), message("since general 2026"))
     agent.on_stt_correction("since general 2026", "since January 2026")
     driver.correct_turn.assert_called_once_with("since general 2026", "since January 2026")
+
+
+async def test_candidate_away_back_and_gone_reach_the_driver() -> None:
+    # PR-39：断线时作废没说完的这一轮并静默暂停；回来发 resume；超时结束
+    agent, driver, _ = make_agent(Language.EN)
+    agent._on_user_state(speaking(101.0))  # pyright: ignore[reportPrivateUsage]
+    assert agent.user_in_turn()
+    agent.candidate_away()
+    assert not agent.user_in_turn()
+    driver.candidate_away.assert_called_once()
+    agent.candidate_back()
+    driver.command.assert_called_once_with("resume")
+    agent.candidate_gone()
+    driver.abandon.assert_called_once()

@@ -102,6 +102,7 @@ from interview.voice.events import (
     VoiceEvents,
     parse_command,
 )
+from interview.voice.reconnect import AwayWatch
 from interview.voice.recording import SAVE_TIMEOUT_S as RECORDING_SAVE_TIMEOUT_S
 from interview.voice.recording import SessionRecording
 from interview.voice.session import DispatchMetadata, candidate_identity
@@ -428,6 +429,25 @@ class InterviewAgent(Agent):
         if self._recorder is not None:
             self._recorder.reply_started(at=event.created_at, since_user_stopped_s=since)
 
+    def candidate_away(self) -> None:
+        """候选人断线（PR-39）：打断面试官正在说的话，静默暂停。"""
+        self._speech_started_ms = None  # 没说完的这一轮作废，定时检查不再等它
+        self._overlapped = False
+        if self._session is not None:
+            self._session.interrupt(force=True)
+        if self._driver is not None:
+            self._driver.candidate_away()
+
+    def candidate_back(self) -> None:
+        """候选人在等待时限内回来：面试官“我们继续”并复述当前题目。"""
+        if self._driver is not None:
+            self._driver.command("resume")
+
+    def candidate_gone(self) -> None:
+        """断线超过等待时限：结束面试，用已有内容生成报告。"""
+        if self._driver is not None:
+            self._driver.abandon()
+
     def user_in_turn(self) -> bool:
         """候选人开口了、这一轮还没提交（中途停顿也算在内）。"""
         return self._speech_started_ms is not None
@@ -726,14 +746,37 @@ async def entrypoint(ctx: JobContext) -> None:
     await session.start(  # pyright: ignore[reportUnknownMemberType]
         job.agent,
         room=ctx.room,
-        room_options=room_io.RoomOptions(delete_room_on_close=True, text_input=False),
+        # close_on_disconnect=False：主动离开（含刷新页面）也不立刻结束，
+        # 统一由 AwayWatch 等候选人回来（PR-39）
+        room_options=room_io.RoomOptions(
+            delete_room_on_close=True, text_input=False, close_on_disconnect=False
+        ),
         record=False,
     )
     # session.start 才连上房间；连上之前访问 local_participant 会抛异常，任务直接崩溃。
     # 命令都由候选人点按钮发起，晚注册的这一小段时间不影响。
+    candidate = candidate_identity(meta.user_id)
     ctx.room.local_participant.register_rpc_method(
-        COMMAND_METHOD, command_handler(agent, candidate_identity(meta.user_id))
+        COMMAND_METHOD, command_handler(agent, candidate)
     )
+    watch = AwayWatch(
+        settings.livekit.reconnect_grace_s,
+        on_away=agent.candidate_away,
+        on_back=agent.candidate_back,
+        on_gone=agent.candidate_gone,
+    )
+
+    def on_left(participant: rtc.RemoteParticipant) -> None:
+        if participant.identity == candidate:
+            watch.left()
+
+    def on_joined(participant: rtc.RemoteParticipant) -> None:
+        if participant.identity == candidate:
+            watch.joined()
+
+    ctx.room.on("participant_disconnected", on_left)  # pyright: ignore[reportUnknownMemberType]
+    ctx.room.on("participant_connected", on_joined)  # pyright: ignore[reportUnknownMemberType]
+    ctx.add_shutdown_callback(watch.aclose)
     log.info(
         "voice_session_started",
         room=ctx.room.name,

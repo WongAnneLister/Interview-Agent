@@ -665,6 +665,45 @@ class InterviewOrchestrator:
         _, state = self._require()
         return [self._stage_event(), StateEvent(value="paused" if state.paused else "listening")]
 
+    async def pause_silently(self, now_ms: int) -> bool:
+        """候选人断线（PR-39）：暂停计时并存档，面试官不说“好的，先暂停”。
+
+        暂停期间状态机的 active_ms 不累加，阶段时间和思考计时都停住；录音照常按墙钟走。
+        已结束、已暂停、正在收尾或还没开始时什么都不做，返回 False。
+        """
+        async with self._lock:
+            if self._plan is None or self._state is None:
+                return False
+            plan, state = self._plan, self._state
+            if state.phase is Phase.ENDED or state.paused:
+                return False
+            step = machine_step(
+                plan, state, Command(now_ms=now_ms, command="pause"), self._config.machine
+            )
+            if not step.state.paused:  # 收尾阶段不暂停
+                return False
+            self._state = step.state
+            await self._save_state()
+            return True
+
+    async def abandon(self, now_ms: int) -> None:
+        """断线超过等待时限（PR-39）：不说收尾话，直接结束（记为提前结束），用已有内容生成报告。"""
+        async with self._lock:
+            if self._plan is None or self._state is None or self._ended_called:
+                return
+            plan = self._plan
+            self._ended_by_user = True
+            step = machine_step(
+                plan, self._state, Command(now_ms=now_ms, command="end"), self._config.machine
+            )
+            if step.state.phase is not Phase.ENDED:  # 先进收尾，再从收尾结束
+                step = machine_step(
+                    plan, step.state, Command(now_ms=now_ms, command="end"), self._config.machine
+                )
+            self._state = step.state
+            await self._finish_ended()
+            self._end_session_span()
+
     async def checkpoint(self) -> None:
         """传输层异常断开后调用：中途放弃的事件流不会存状态，这里把内存里的状态写库。
 

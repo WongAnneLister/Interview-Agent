@@ -148,6 +148,13 @@ class FakeOrchestrator:
         self.calls.append(("correct", old, new))
         return True
 
+    async def pause_silently(self, now_ms: int) -> bool:
+        self.calls.append(("away", now_ms))
+        return True
+
+    async def abandon(self, now_ms: int) -> None:
+        self.calls.append(("abandon", now_ms))
+
     def start(self, now_ms: int) -> AsyncGenerator[OrchestratorEvent]:
         self.calls.append(("start", now_ms))
         return self._emit(self.opening)
@@ -471,3 +478,16 @@ async def test_opening_counts_as_busy_until_it_has_played() -> None:
     assert busy == [True, False]
     driver.user_turn("准备好了", 0, 10)
     assert await task is True
+
+
+async def test_candidate_away_pauses_silently_and_abandon_ends_the_run() -> None:
+    # PR-39：断线时静默暂停（不说话、不算“处理中”）；等待超时后结束，run() 返回 True
+    busy: list[bool] = []
+    orchestrator = FakeOrchestrator()
+    orchestrator.state = object()  # type: ignore[assignment]
+    driver, _, _ = make(orchestrator, tick_s=5, on_busy=busy.append)
+    driver.candidate_away()
+    driver.abandon()
+    assert await driver.run() is True
+    kinds = [c[0] for c in orchestrator.calls]
+    assert kinds[-2:] == ["away", "abandon"]

@@ -116,6 +116,10 @@ class Orchestrator(Protocol):
 
     async def correct_candidate_turn(self, old: str, new: str) -> bool: ...
 
+    async def pause_silently(self, now_ms: int) -> bool: ...
+
+    async def abandon(self, now_ms: int) -> None: ...
+
     def snapshot(self) -> list[OrchestratorEvent]: ...
 
     async def checkpoint(self) -> None: ...
@@ -155,6 +159,16 @@ class _Correction:
     new: str
 
 
+@dataclass(frozen=True, slots=True)
+class _Away:
+    """候选人断线：静默暂停（PR-39）。"""
+
+
+@dataclass(frozen=True, slots=True)
+class _Abandon:
+    """断线超过等待时限：不说话直接结束（PR-39）。"""
+
+
 class VoiceDriver:
     def __init__(
         self,
@@ -183,7 +197,9 @@ class VoiceDriver:
         # 会在他开口回答时插进来、被打断，回答也被切成两段（PR-38 语音评测实测）
         self._user_in_turn = user_in_turn
         self._busy_round = 0  # 第几次交给编排器；旧回应播完时不清掉新一轮的“处理中”
-        self._inbox: asyncio.Queue[_UserTurn | _Command | _Correction] = asyncio.Queue()
+        self._inbox: asyncio.Queue[_UserTurn | _Command | _Correction | _Away | _Abandon] = (
+            asyncio.Queue()
+        )
         self._sink: SentenceSink | None = None
         self._last: Playout | None = None
         self._reply: list[Playout] = []  # 当前这段回答的各段播放（过渡语、正文）
@@ -195,6 +211,14 @@ class VoiceDriver:
 
     def command(self, name: CommandName) -> None:
         self._inbox.put_nowait(_Command(name))
+
+    def candidate_away(self) -> None:
+        """候选人断线：暂停计时、存档，面试官不说话（PR-39）。回来时调用 command("resume")。"""
+        self._inbox.put_nowait(_Away())
+
+    def abandon(self) -> None:
+        """断线超过等待时限：结束面试并生成报告，run() 随后返回 True。"""
+        self._inbox.put_nowait(_Abandon())
 
     def correct_turn(self, old: str, new: str) -> None:
         """识别的最终结果晚到：排在它更正的那一轮之后处理（C55）。"""
@@ -232,6 +256,14 @@ class VoiceDriver:
                     if await self._forward(events):
                         return await self._finish()
                     continue
+                if isinstance(item, _Away):
+                    paused = await orchestrator.pause_silently(self._clock.now_ms())
+                    log.info("voice_candidate_away", paused=paused)
+                    continue
+                if isinstance(item, _Abandon):
+                    await orchestrator.abandon(self._clock.now_ms())
+                    log.info("voice_candidate_gone")
+                    return True
                 if isinstance(item, _Correction):
                     corrected = await orchestrator.correct_candidate_turn(item.old, item.new)
                     log.info("voice_turn_corrected", applied=corrected)

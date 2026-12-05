@@ -1058,3 +1058,51 @@ async def test_late_recognition_result_corrects_the_candidate_turn(make_harness:
         t.text == "我用了本地消息表保证可靠投递" for ts in question_turns.values() for t in ts
     )
     await orchestrator.aclose()
+
+
+async def test_disconnect_pauses_silently_and_resume_restates_the_question(
+    make_harness: Any,
+) -> None:
+    # PR-39：候选人断线时静默暂停、计时停住；回来后“我们继续”并复述当前题目
+    harness = await make_harness()
+    await open_to_deep(harness)
+    orchestrator = harness.orchestrator
+    before = orchestrator.state
+    assert before is not None and not before.paused
+    front_calls = len(harness.front.calls)
+    assert await orchestrator.pause_silently(30_000)
+    assert len(harness.front.calls) == front_calls  # 面试官没开口
+    saved = state_of(await fetch_interview(harness))
+    assert saved.paused
+    await collect(orchestrator.on_tick(90_000))  # 断线的 60 秒里计时不走
+    paused = orchestrator.state
+    assert paused is not None and paused.active_ms == saved.active_ms
+    assert not await orchestrator.pause_silently(95_000)  # 已经暂停：不重复
+    resumed = await collect(orchestrator.on_command("resume", 100_000))
+    assert events_of(resumed, InterviewerSentence)
+    resume_prompts = [
+        message["content"]
+        for call in harness.front.calls[front_calls:]
+        for message in call["messages"]
+    ]
+    assert any("我们继续" in content for content in resume_prompts)
+    assert before.current_question_id is not None
+    await orchestrator.aclose()
+
+
+async def test_disconnect_timeout_ends_without_speech_and_triggers_the_report(
+    make_harness: Any,
+) -> None:
+    harness = await make_harness()
+    await open_to_deep(harness)
+    orchestrator = harness.orchestrator
+    assert await orchestrator.pause_silently(30_000)
+    front_calls = len(harness.front.calls)
+    await orchestrator.abandon(90_000)
+    assert len(harness.front.calls) == front_calls  # 不说收尾话
+    interview = await fetch_interview(harness)
+    assert interview.status is InterviewStatus.ABORTED and interview.ended_at is not None
+    assert harness.ended == [INTERVIEW_ID]  # 触发报告
+    await orchestrator.abandon(95_000)  # 重复调用无副作用
+    assert harness.ended == [INTERVIEW_ID]
+    await orchestrator.aclose()

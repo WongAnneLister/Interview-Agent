@@ -165,6 +165,9 @@ class LiveKitSettings(BaseSettings):
     worker_idle_processes: int = Field(default=1, ge=0)
     # worker 收到停止信号后等进行中的面试结束的最长时间（秒）：最长 30 分钟的面试加余量
     drain_timeout_s: int = Field(default=2400, gt=0)
+    # 候选人断线（含刷新页面）后等多久：这期间面试暂停、计时停住，回来接着当前题目；
+    # 超过就结束面试并用已有内容生成报告（PR-39）
+    reconnect_grace_s: float = Field(default=60.0, gt=0, le=600)
     # worker 的负载门槛：整机 CPU 占用率超过它就标成“满载”，LiveKit 不再派新面试过来。
     # 框架生产默认 0.7；开发机同时开着浏览器等程序，CPU 常在 0.7 上下，面试官会进不来（C51）
     load_threshold: float = Field(default=0.7, gt=0, le=1)
