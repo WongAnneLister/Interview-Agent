@@ -445,3 +445,15 @@ async def test_corrections_are_applied_after_the_turn_they_fix() -> None:
     relevant = [c for c in orchestrator.calls if c[0] in ("turn", "correct")]
     assert [c[0] for c in relevant] == ["turn", "correct", "turn"]
     assert relevant[1] == ("correct", "Padden", "Pardon?")
+
+
+async def test_no_timer_speech_while_the_candidate_is_mid_turn() -> None:
+    # PR-38 语音评测：思考超时的询问在候选人刚开口回答时插进来、被打断，回答被切成两段
+    orchestrator = FakeOrchestrator(on_ticks={0: [*speech("要不要提示一下？"), EndedEvent()]})
+    orchestrator.state = object()  # type: ignore[assignment]
+    speaking = iter([True, True, True, False])
+    driver, speaker, _ = make(orchestrator, user_in_turn=lambda: next(speaking, False))
+    assert await driver.run() is True
+    ticks = [c for c in orchestrator.calls if c[0] == "tick"]
+    assert len(ticks) == 1  # 前三次检查候选人还在说，跳过；说完后才跑定时检查
+    assert speaker.sinks[0].sentences == ["要不要提示一下？ "]

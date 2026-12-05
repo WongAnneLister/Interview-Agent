@@ -428,6 +428,10 @@ class InterviewAgent(Agent):
         if self._recorder is not None:
             self._recorder.reply_started(at=event.created_at, since_user_stopped_s=since)
 
+    def user_in_turn(self) -> bool:
+        """候选人开口了、这一轮还没提交（中途停顿也算在内）。"""
+        return self._speech_started_ms is not None
+
     def on_stt_correction(self, old: str, new: str) -> None:
         """识别插件回调：顶替用的中间结果 old，晚到的最终结果 new。"""
         if self._language == Language.EN:
@@ -696,6 +700,7 @@ async def entrypoint(ctx: JobContext) -> None:
             on_event=relay,
             on_busy=events.busy,
             on_interrupted=recorder.interrupted,
+            user_in_turn=lambda: job.agent is not None and job.agent.user_in_turn(),
         ),
         on_ended=hang_up,
         turn=settings.turn.for_language(meta.language.value),

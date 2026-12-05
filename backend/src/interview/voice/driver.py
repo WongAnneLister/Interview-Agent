@@ -168,6 +168,7 @@ class VoiceDriver:
         on_event: Callable[[OrchestratorEvent], None] | None = None,
         on_busy: Callable[[bool], None] | None = None,
         on_interrupted: Callable[[], None] | None = None,
+        user_in_turn: Callable[[], bool] | None = None,
     ) -> None:
         self._orchestrator = orchestrator
         self._speaker = speaker
@@ -178,6 +179,9 @@ class VoiceDriver:
         self._on_event = on_event
         self._on_busy = on_busy
         self._on_interrupted = on_interrupted
+        # 候选人这一轮还没说完（含中途停顿）时不跑定时检查：思考超时的询问、阶段超时的收尾
+        # 会在他开口回答时插进来、被打断，回答也被切成两段（PR-38 语音评测实测）
+        self._user_in_turn = user_in_turn
         self._busy_round = 0  # 第几次交给编排器；旧回应播完时不清掉新一轮的“处理中”
         self._inbox: asyncio.Queue[_UserTurn | _Command | _Correction] = asyncio.Queue()
         self._sink: SentenceSink | None = None
@@ -216,6 +220,8 @@ class VoiceDriver:
                 except TimeoutError:
                     _raise_if_cancelling()
                     await self._settle_cut()
+                    if self._user_in_turn is not None and self._user_in_turn():
+                        continue
                     events = orchestrator.on_tick(self._clock.now_ms())
                     if await self._forward(events):
                         return await self._finish()
