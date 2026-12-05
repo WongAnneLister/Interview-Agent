@@ -1,0 +1,101 @@
+[
+  {
+    "fixture": "en_backend",
+    "persona": "average",
+    "interview_id": "9992d9f5-f276-4b51-a7ca-da23d983c325",
+    "ended": true,
+    "report_ready": false,
+    "answers": 11,
+    "duration_s": 1007.4425463329535,
+    "e2e_ms": [
+      5739,
+      5901,
+      2530,
+      2480,
+      5033,
+      3785,
+      4341,
+      2654,
+      5749,
+      5476,
+      3769,
+      3959
+    ],
+    "overlaps": 0,
+    "barge_ins": 6,
+    "checks": [
+      {
+        "behavior": "pause",
+        "passed": false,
+        "detail": "面试官在第 2.2 秒开口"
+      },
+      {
+        "behavior": "think",
+        "passed": true,
+        "detail": "10 秒内面试官没有开口"
+      },
+      {
+        "behavior": "backchannel",
+        "passed": false,
+        "detail": "面试官在 1.2 秒后停下（误打断）"
+      },
+      {
+        "behavior": "barge_in",
+        "passed": false,
+        "detail": "2.0 秒后才停下"
+      }
+    ],
+    "error": null
+  },
+  {
+    "fixture": "en_backend",
+    "persona": "non_native",
+    "interview_id": "5811cc32-fdf5-433e-a49f-b6f0c707179c",
+    "ended": true,
+    "report_ready": true,
+    "answers": 13,
+    "duration_s": 829.7201396250166,
+    "e2e_ms": [
+      4706,
+      3800,
+      2917,
+      4460,
+      2606,
+      4498,
+      6059,
+      4427,
+      6931,
+      6126,
+      4532,
+      6962,
+      9569,
+      8081,
+      4854
+    ],
+    "overlaps": 0,
+    "barge_ins": 5,
+    "checks": [
+      {
+        "behavior": "pause",
+        "passed": false,
+        "detail": "面试官在第 2.2 秒开口"
+      },
+      {
+        "behavior": "think",
+        "passed": true,
+        "detail": "10 秒内面试官没有开口"
+      },
+      {
+        "behavior": "backchannel",
+        "passed": true,
+        "detail": "面试官继续说完"
+      },
+      {
+        "behavior": "barge_in",
+        "passed": false,
+        "detail": "2.8 秒后才停下"
+      }
+    ],
+    "error": null
+  }
+]
