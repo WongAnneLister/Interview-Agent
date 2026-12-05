@@ -1,0 +1,314 @@
+"""语音层评测入口（PR-38）：make eval-voice。
+
+模拟候选人以普通参与者身份进真实的语音房间，走完一整场面试（LiveKit + worker + 识别 + 合成），
+中间按 voice_metrics.SCHEDULE 做四种脚本行为，结束后读 turn_metrics 汇总，结果写到
+evals/results/voice_<时间>.md / .json。
+
+运行前需要：make tunnel（数据库、对象存储）、make livekit、make worker。不需要 API 和前端。
+语音只能按真实时间跑：每场约 15 分钟，默认 2 场依次进行（同时跑会把本机 CPU 吃满，延迟失真）。
+
+用法：python -m evals.voice_run [--fixtures en_backend] [--personas average,non_native]
+                                [--voice Cherry]
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import random
+import re
+import sys
+import time
+import uuid
+from dataclasses import asdict
+from datetime import datetime
+
+import structlog
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from evals.candidate import SimulatedCandidate
+from evals.data import EVALS_DIR, Fixture, Persona, load_fixtures, load_personas
+from evals.data import select as pick
+from evals.prep_cache import PrepCache
+from evals.session import EVAL_DURATION_MIN, EvalContext, _plan  # pyright: ignore[reportPrivateUsage]
+from evals.voice_candidate import VoiceCandidate
+from evals.voice_metrics import (
+    BACKCHANNEL_GRACE_S,
+    BARGE_STOP_S,
+    PAUSE_S,
+    THINK_S,
+    VoiceSessionResult,
+    behavior_for,
+    check_backchannel,
+    check_barge_in,
+    check_quiet,
+    render_markdown,
+)
+from interview.config import Settings, load_settings
+from interview.db.models import Report, ReportStatus, TurnMetric, UsageEvent, UsageRole
+from interview.db.scope import bind_user
+from interview.db.seed import ensure_default_user
+from interview.db.session import create_engine, make_sessionmaker
+from interview.domain.interview_setup import InterviewSettings, persist_interview
+from interview.logging import configure_logging
+from interview.providers.registry import ProviderRegistry
+from interview.voice.session import candidate_token
+
+EVAL_EMAIL = "eval@localhost"
+RESULTS_DIR = EVALS_DIR / "results"
+DEFAULT_FIXTURES = ["en_backend"]
+DEFAULT_PERSONAS = ["average", "non_native"]
+CANDIDATE_VOICE = "Cherry"  # 和面试官（Ryan）不同的音色
+JOIN_TIMEOUT_S = 90.0  # worker 进房间、开场白说完
+REPLY_TIMEOUT_S = 120.0  # 候选人说完到面试官把话轮交回
+REPORT_TIMEOUT_S = 180.0
+THINK_PHRASE = {"en": "Let me think.", "zh": "我想一下。"}
+BACKCHANNEL = {"en": "Uh-huh.", "zh": "嗯嗯。"}
+BARGE_IN = {
+    "en": "Sorry, can I add one more thing about that?",
+    "zh": "不好意思，我能补充一点吗？",
+}
+HANDED_BACK = {"listening", "waiting"}
+
+log = structlog.get_logger(__name__)
+
+
+def split_in_half(text: str) -> tuple[str, str]:
+    """在中间附近的句末断开（停顿测试）；只有一句时按空格 / 逗号断开。"""
+    sentences = [s for s in re.split(r"(?<=[.!?。！？])\s*", text) if s]
+    if len(sentences) >= 2:
+        middle = len(sentences) // 2
+        return " ".join(sentences[:middle]), " ".join(sentences[middle:])
+    words = text.split(" ")
+    middle = max(1, len(words) // 2)
+    return " ".join(words[:middle]), " ".join(words[middle:])
+
+
+async def wait_interviewer_turn(candidate: VoiceCandidate, timeout_s: float) -> bool:
+    """等面试官说完一段并把话轮交回：先进入 speaking，再回到 listening / waiting。"""
+    if not await candidate.wait_state(lambda s: s == "speaking", timeout_s):
+        return False
+    return await candidate.wait_state(lambda s: s in HANDED_BACK, timeout_s)
+
+
+async def interrupt_while_speaking(
+    candidate: VoiceCandidate, phrase: str, delay_s: float
+) -> float | None:
+    """面试官开口 delay_s 秒后说 phrase；返回说完后面试官多久停下（没停返回 None）。"""
+    if not await candidate.wait_state(lambda s: s == "speaking", REPLY_TIMEOUT_S):
+        return None
+    await asyncio.sleep(delay_s)
+    if candidate.state != "speaking":
+        return None
+    pcm = await candidate.synthesize(phrase)
+    started = time.monotonic()
+    candidate.enqueue(pcm)
+    await candidate.drained()
+    await asyncio.sleep(BACKCHANNEL_GRACE_S + 0.5)
+    return candidate.first_change_after(started, HANDED_BACK | {"thinking"})
+
+
+async def drive(
+    candidate: VoiceCandidate, sim: SimulatedCandidate, result: VoiceSessionResult, language: str
+) -> None:
+    deadline = time.monotonic() + EVAL_DURATION_MIN * 60 + 300
+    if not await wait_interviewer_turn(candidate, JOIN_TIMEOUT_S):
+        result.error = "面试官没有进房间或没有开口（worker 在运行吗？）"
+        return
+    while not candidate.ended.is_set() and time.monotonic() < deadline:
+        said = candidate.take_interviewer_text()
+        result.answers += 1
+        behavior = behavior_for(result.answers)
+        if behavior == "think":
+            await candidate.say(THINK_PHRASE[language])
+            quiet_from = time.monotonic()
+            candidate.enqueue_silence(THINK_S)
+            await candidate.drained()
+            spoke = candidate.first_change_after(quiet_from, {"speaking"})
+            result.checks.append(check_quiet("think", spoke, THINK_S))
+        answer = await sim.answer(said or "(the interviewer said nothing)")
+        if behavior == "pause":
+            first, second = split_in_half(answer)
+            await candidate.say(first)
+            paused_at = time.monotonic()
+            candidate.enqueue_silence(PAUSE_S)
+            await candidate.drained()
+            spoke = candidate.first_change_after(paused_at, {"thinking", "speaking"})
+            result.checks.append(check_quiet("pause", spoke, PAUSE_S))
+            await candidate.say(second)
+        else:
+            await candidate.say(answer)
+        if behavior == "backchannel":
+            stopped = await interrupt_while_speaking(candidate, BACKCHANNEL[language], 1.0)
+            result.checks.append(check_backchannel(stopped))
+        elif behavior == "barge_in":
+            stopped = await interrupt_while_speaking(candidate, BARGE_IN[language], 1.5)
+            result.checks.append(check_barge_in(stopped))
+            if stopped is not None and stopped <= BARGE_STOP_S:
+                sim.history.append(("candidate", BARGE_IN[language]))
+        if not await wait_interviewer_turn(candidate, REPLY_TIMEOUT_S):
+            if not candidate.ended.is_set():
+                result.error = (
+                    f"第 {result.answers} 次回答后面试官 {REPLY_TIMEOUT_S:.0f} 秒没有交回话轮"
+                )
+            return
+
+
+async def collect(
+    maker: async_sessionmaker[AsyncSession],
+    user_id: uuid.UUID,
+    interview_id: uuid.UUID,
+    result: VoiceSessionResult,
+) -> None:
+    """等报告生成，读这场的每轮指标。"""
+    deadline = time.monotonic() + REPORT_TIMEOUT_S
+    while time.monotonic() < deadline:
+        async with maker() as session:
+            bind_user(session.sync_session, user_id)
+            status = await session.scalar(
+                select(Report.status).where(
+                    Report.interview_id == interview_id, Report.user_id == user_id
+                )
+            )
+        if status in (ReportStatus.READY, ReportStatus.FAILED):
+            result.report_ready = status is ReportStatus.READY
+            break
+        await asyncio.sleep(3)
+    async with maker() as session:
+        bind_user(session.sync_session, user_id)
+        rows = (
+            await session.execute(
+                select(TurnMetric.e2e_ms, TurnMetric.overlap, TurnMetric.barge_in).where(
+                    TurnMetric.interview_id == interview_id, TurnMetric.user_id == user_id
+                )
+            )
+        ).all()
+    result.e2e_ms = [e2e for e2e, _, _ in rows if e2e is not None]
+    result.overlaps = sum(1 for _, overlap, _ in rows if overlap)
+    result.barge_ins = sum(1 for _, _, barge in rows if barge)
+
+
+async def run_session(
+    ec: EvalContext, settings: Settings, fixture: Fixture, persona: Persona, voice: str
+) -> VoiceSessionResult:
+    interview_id = uuid.uuid4()
+    result = VoiceSessionResult(fixture.id, persona.id, str(interview_id))
+    started = time.monotonic()
+    candidate: VoiceCandidate | None = None
+    try:
+        resume_id, resume = await ec.resume(fixture)
+        setup = InterviewSettings(
+            resume_id=resume_id,
+            jd_text=fixture.jd,
+            type=fixture.type,
+            style=persona.style or fixture.style,
+            language=fixture.language,
+            duration_min=EVAL_DURATION_MIN,
+        )
+        plan = await _plan(ec, fixture, resume, setup, interview_id)
+        await persist_interview(
+            ec.sessionmaker,
+            user_id=ec.user_id,
+            interview_id=interview_id,
+            settings=setup,
+            plan=plan.plan,
+            job_title=plan.job_title,
+        )
+        issued = candidate_token(
+            settings.livekit,
+            user_id=ec.user_id,
+            interview_id=interview_id,
+            language=fixture.language,
+        )
+        ctx = ec.ctx(UsageRole.EVAL_HARNESS, interview_id)
+        candidate = VoiceCandidate(
+            ec.providers.tts(ctx), voice=voice, language=fixture.language.value
+        )
+        sim = SimulatedCandidate(
+            llm=ec.providers.live_eval_llm(ctx),
+            persona=persona,
+            resume=fixture.resume,
+            language=fixture.language,
+            rng=random.Random(f"voice:{fixture.id}:{persona.id}"),
+        )
+        await candidate.join(issued.url, issued.token)
+        await drive(candidate, sim, result, fixture.language.value)
+        result.ended = candidate.ended.is_set()
+    except Exception as exc:  # 一场出错只记在这一场
+        result.error = f"{type(exc).__name__}: {exc}"
+        log.warning("voice_eval_session_failed", error=type(exc).__name__, exc_info=True)
+    finally:
+        if candidate is not None:
+            await candidate.leave()
+    result.duration_s = time.monotonic() - started
+    await collect(ec.sessionmaker, ec.user_id, interview_id, result)
+    return result
+
+
+async def run(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="语音层自动评测（make eval-voice）")
+    parser.add_argument("--fixtures", default=",".join(DEFAULT_FIXTURES))
+    parser.add_argument("--personas", default=",".join(DEFAULT_PERSONAS))
+    parser.add_argument("--voice", default=CANDIDATE_VOICE, help="模拟候选人的合成音色")
+    args = parser.parse_args(argv)
+    personas_all, fixtures_all = load_personas(), load_fixtures()
+    personas = [personas_all[i] for i in pick(dict(personas_all), args.personas.split(","), "人设")]
+    fixtures = [fixtures_all[i] for i in pick(dict(fixtures_all), args.fixtures.split(","), "材料")]
+    settings = load_settings()
+    configure_logging(level=settings.app.log_level, fmt=settings.app.log_format)
+    engine = create_engine(settings.db.url.get_secret_value(), db=settings.db)
+    sm = make_sessionmaker(engine)
+    providers = ProviderRegistry(settings.providers, sessionmaker=sm)
+    run_id = datetime.now().strftime("%Y-%m-%d_%H%M%S")
+    results: list[VoiceSessionResult] = []
+    try:
+        try:
+            user_id = await ensure_default_user(engine, EVAL_EMAIL)
+        except OSError as exc:
+            print(f"连不上数据库（{type(exc).__name__}）：先运行 make tunnel。")
+            return 1
+        async with sm() as session:
+            since = await session.scalar(select(func.now()))
+        ec = EvalContext(sm, providers, user_id, settings.report, prep=PrepCache())
+        for fixture in fixtures:
+            for persona in personas:
+                if not persona.fits(fixture):
+                    continue
+                print(f"开始 {fixture.id}/{persona.id}（约 {EVAL_DURATION_MIN} 分钟）", flush=True)
+                result = await run_session(ec, settings, fixture, persona, args.voice)
+                results.append(result)
+                print(
+                    f"完成 {fixture.id}/{persona.id}：{'完成' if result.completed else '未完成'}"
+                    f"{'，' + result.error if result.error else ''}",
+                    flush=True,
+                )
+        async with sm() as session:
+            bind_user(session.sync_session, user_id)
+            cost = await session.scalar(
+                select(func.sum(UsageEvent.est_cost_cny)).where(
+                    UsageEvent.user_id == user_id, UsageEvent.created_at >= since
+                )
+            )
+    finally:
+        await providers.aclose()
+        await engine.dispose()
+    cost_text = f"¥{float(cost or 0):.4f}"
+    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    md_path = RESULTS_DIR / f"voice_{run_id}.md"
+    md_path.write_text(render_markdown(run_id, results, cost_text), encoding="utf-8")
+    payload = [asdict(r) for r in results]
+    (RESULTS_DIR / f"voice_{run_id}.json").write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    print(f"\n结果：{md_path}\n估算费用：{cost_text}")
+    return 0 if results and all(r.completed for r in results) else 1
+
+
+def main() -> int:
+    return asyncio.run(run())
+
+
+if __name__ == "__main__":
+    sys.exit(main())
