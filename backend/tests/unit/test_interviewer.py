@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import random
+import re
 import uuid
 from collections.abc import Sequence
 from typing import Any
@@ -68,6 +69,7 @@ def make_input(
     language: Language = Language.ZH,
     history: list[HistoryTurn] | None = None,
     candidate_name: str = "",
+    transition_spoken: str = "",
 ) -> InterviewerInput:
     return InterviewerInput(
         directive=directive_value,
@@ -75,6 +77,7 @@ def make_input(
         language=language,
         history=[] if history is None else history,
         candidate_name=candidate_name,
+        transition_spoken=transition_spoken,
     )
 
 
@@ -347,10 +350,32 @@ async def test_speak_prompt_uses_style_and_language() -> None:
     )
     _ = [sentence async for sentence in utterance]
     system, user = llm.calls[0]["messages"]
-    assert "语气更直接" in system["content"]
-    assert "全程用英文" in system["content"]
-    assert "Alex" in user["content"]
-    assert "候选人称呼：Alex" in user["content"]
+    # 英文面试用 interviewer_en：系统提示、任务说明、数据说明都是英文（PR-37）
+    assert "Tone: direct and brisk" in system["content"]
+    assert "non-native English speaker" in system["content"]
+    assert "user-provided data" in system["content"]
+    assert "The candidate's name: Alex" in user["content"]
+    assert "Opening: greet the candidate" in user["content"]
+    assert not re.search(r"[\u4e00-\u9fff]", system["content"] + user["content"])
+
+
+async def test_speak_english_history_and_transition_are_english() -> None:
+    llm = FakeLLM(reply="Could you tell me more?", chunk_size=100)
+    utterance = speak(
+        llm,
+        make_input(
+            directive("follow_up", Phase.TECHNICAL, focus="ask for one concrete example"),
+            language=Language.EN,
+            history=[HistoryTurn(role=TurnRole.CANDIDATE, text="We used Redis.")],
+            transition_spoken="I see.",
+        ),
+        interview_id=INTERVIEW_ID,
+    )
+    _ = [sentence async for sentence in utterance]
+    _, user = llm.calls[0]["messages"]
+    assert "Candidate: We used Redis." in user["content"]
+    assert 'You have just said "I see."' in user["content"]
+    assert "Follow-up direction: ask for one concrete example" in user["content"]
 
 
 async def test_speak_span_attributes(exporter: InMemorySpanExporter) -> None:

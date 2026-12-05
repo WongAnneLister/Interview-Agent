@@ -692,6 +692,19 @@ async def test_no_transition_when_candidate_speaks_during_closing(make_harness: 
     await orchestrator.aclose()
 
 
+@pytest.mark.parametrize("reply", ["yeah.", "Padden", "嗯，是的"])
+async def test_no_transition_before_a_one_or_two_word_reply_is_evaluated(
+    make_harness: Any, reply: str
+) -> None:
+    # 首场英文实测：“Pardon” 被识别成 “Padden”，评估前先说了 “Got it.”（PR-37）
+    harness = await make_harness(actions=["follow_up"])
+    await open_to_deep(harness)
+    events = await collect(harness.orchestrator.on_user_turn(reply, 10_000, 11_000))
+    assert not [event for event in events_of(events, InterviewerSentence) if event.transition]
+    assert events_of(events, InterviewerSentence)  # 面试官照常回应
+    await harness.orchestrator.aclose()
+
+
 async def test_transition_time_counts_toward_eval_deadline(make_harness: Any) -> None:
     # 上限 0.2 秒，评估要 0.25 秒，消费方处理过渡语（语音层在播）用了 0.1 秒。
     # 从评估开始计时：0.2 秒时截止，此时评估还没好，降级，整轮约 0.2 秒结束。

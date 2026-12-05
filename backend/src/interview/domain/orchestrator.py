@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from interview.db.models import InterviewStatus, InterviewStyle, Language, TurnRole, UsageRole
 from interview.domain.evaluator import EvaluationInput, TranscriptTurn
 from interview.domain.history import TurnRecord, build_history
-from interview.domain.interviewer import TransitionPicker
+from interview.domain.interviewer import TransitionPicker, is_substantive
 from interview.domain.orchestrator_eval import TurnBackground
 from interview.domain.orchestrator_events import (
     DEFAULT_CONFIG,
@@ -533,6 +533,7 @@ class InterviewOrchestrator:
                         follow_ups=state.follow_ups,
                         max_follow_ups=self._config.machine.max_follow_ups,
                         stage_remaining_ms=max(0, stage_remaining_ms(plan, state)),
+                        language=self._language,
                     )
                     llm = self._providers.live_eval_llm(
                         CallContext(
@@ -555,7 +556,7 @@ class InterviewOrchestrator:
                 )
 
                 transition = ""
-                if state.phase is not Phase.CLOSING:
+                if state.phase is not Phase.CLOSING and is_substantive(text):
                     transition = self._picker.pick()
                     yield InterviewerSentence(text=transition, transition=True)
 

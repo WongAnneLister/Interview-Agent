@@ -14,6 +14,7 @@ import structlog
 from pydantic import BaseModel, ConfigDict, Field
 
 from interview.db.models import InterviewStyle, Language, TurnRole, UsageRole
+from interview.domain import interviewer_tasks_en as en
 from interview.domain.state_machine import Directive, Phase, Reason
 from interview.observability.tracing import OpenSpan, open_span
 from interview.prompts.loader import get_prompt_library
@@ -221,7 +222,9 @@ def appended_question(directive: Directive, history: Sequence[HistoryTurn] = ())
     return last_question(history) or directive.question_text or None
 
 
-def _task_text(directive: Directive) -> str:
+def _task_text(directive: Directive, language: Language = Language.ZH) -> str:
+    if language == Language.EN:
+        return en.task_text(directive)
     if directive.kind == "repeat":
         lead = (
             _CLARIFY_LEAD
@@ -237,6 +240,20 @@ def _task_text(directive: Directive) -> str:
             return _with_reason(lead + _task_text(base), reason)
         return _with_reason(lead, reason)
     return _with_reason(_base_task(directive), directive.reason)
+
+
+_WORD = re.compile(r"[A-Za-z0-9']+")
+MIN_SUBSTANTIVE_HAN = 6
+MIN_SUBSTANTIVE_WORDS = 4
+
+
+def is_substantive(text: str) -> bool:
+    """候选人这一轮够不够一句话的内容。太短（“yeah.”、识别错的 “Padden”）时不先说过渡语：
+    评估还没出结果就回一句 “Got it.”，像是听懂了一个没听懂的回答（PR-37 首场英文实测）。"""
+    han = len(_HAN.findall(text))
+    if han:
+        return han >= MIN_SUBSTANTIVE_HAN
+    return len(_WORD.findall(text)) >= MIN_SUBSTANTIVE_WORDS
 
 
 def is_mostly_chinese(text: str) -> bool:
@@ -553,24 +570,34 @@ def _is_opening(directive: Directive) -> bool:
 
 
 def speak(llm: LLMProvider, data: InterviewerInput, *, interview_id: uuid.UUID) -> Utterance:
-    task = _task_text(data.directive)
+    english = data.language == Language.EN
+    task = _task_text(data.directive, data.language)
     if needs_question(data.directive) and appended_kind(data.directive) != "ask":
         # C45：追问、重复、接话常常只说一句过渡就停下
-        task += "\n最后一句必须是以问号结尾的问句，让候选人知道要回答什么。"
+        task += (
+            en.MUST_ASK if english else "\n最后一句必须是以问号结尾的问句，让候选人知道要回答什么。"
+        )
     if data.candidate_name and _is_opening(data.directive):
-        task = f"{task}\n候选人称呼：{data.candidate_name}"
+        name = data.candidate_name
+        task += en.candidate_name_line(name) if english else f"\n候选人称呼：{name}"
     if data.transition_spoken:
         # 编排器已经先说了一句过渡语盖住评估等待；模型再过渡一次就成了“Okay. Okay, moving on.”
-        task = (
-            f"{task}\n你刚刚已经说过“{data.transition_spoken}”，不要重复它，"
-            "也不要再用“好的”“明白”“Okay”这类套话开头，直接接着说。"
+        task += (
+            en.transition_line(data.transition_spoken)
+            if english
+            else (
+                f"\n你刚刚已经说过“{data.transition_spoken}”，不要重复它，"
+                "也不要再用“好的”“明白”“Okay”这类套话开头，直接接着说。"
+            )
         )
+    labels = ("Interviewer: ", "Candidate: ") if english else ("面试官：", "候选人：")
     history = "\n".join(
-        f"{'面试官' if turn.role == TurnRole.INTERVIEWER else '候选人'}：{turn.text}"
+        f"{labels[0] if turn.role == TurnRole.INTERVIEWER else labels[1]}{turn.text}"
         for turn in data.history[-MAX_HISTORY_TURNS:]
     )
-    prompt = get_prompt_library().render(
-        "interviewer",
+    library = get_prompt_library()
+    prompt = library.render(
+        library.localized_id("interviewer", data.language.value),
         task=task,
         history=history,
         style=data.style.value,
