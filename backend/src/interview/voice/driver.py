@@ -204,7 +204,11 @@ class VoiceDriver:
         """跑到面试结束返回 True；被取消时抛 CancelledError。两种情况都会存档并释放编排器。"""
         orchestrator = self._orchestrator
         try:
-            if orchestrator.state is None:
+            opening = orchestrator.state is None
+            if opening:
+                # AI 声明念完到开场白开口之间也算“在想”，不显示“在听”：候选人会以为轮到自己、
+                # 开口打断开场白（PR-38 语音评测实测）。开场白播完再清
+                self._set_busy()
                 self._last = self._speaker.say(DISCLOSURE[self._language], interruptible=False)
                 events = orchestrator.start(self._clock.now_ms())
             else:
@@ -212,6 +216,8 @@ class VoiceDriver:
                 events = orchestrator.on_command("repeat", self._clock.now_ms())
             if await self._forward(events):
                 return await self._finish()
+            if opening:
+                self._release_busy()
             for event in orchestrator.snapshot():
                 self._emit(event)  # 续面时编排器不会再发阶段事件
             while True:

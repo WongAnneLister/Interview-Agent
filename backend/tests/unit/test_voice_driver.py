@@ -457,3 +457,17 @@ async def test_no_timer_speech_while_the_candidate_is_mid_turn() -> None:
     ticks = [c for c in orchestrator.calls if c[0] == "tick"]
     assert len(ticks) == 1  # 前三次检查候选人还在说，跳过；说完后才跑定时检查
     assert speaker.sinks[0].sentences == ["要不要提示一下？ "]
+
+
+async def test_opening_counts_as_busy_until_it_has_played() -> None:
+    # AI 声明和开场白之间不能显示“在听”，否则候选人会开口打断开场白（PR-38）
+    busy: list[bool] = []
+    orchestrator = FakeOrchestrator(opening=speech("你好，准备好了吗？"), replies=[[EndedEvent()]])
+    driver, speaker, _ = make(orchestrator, tick_s=5, on_busy=busy.append)
+    task = asyncio.create_task(driver.run())
+    await asyncio.sleep(0.01)
+    assert busy == [True]
+    speaker.sinks[-1].playout.finish()
+    assert busy == [True, False]
+    driver.user_turn("准备好了", 0, 10)
+    assert await task is True
