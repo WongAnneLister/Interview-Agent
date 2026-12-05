@@ -169,6 +169,15 @@ export function getTranscript(id: string, signal?: AbortSignal) {
   );
 }
 
+export function getRecording(id: string, signal?: AbortSignal) {
+  return request(TIMEOUT_MS.standard, signal, combined =>
+    client.GET("/api/interviews/{interview_id}/recording", {
+      params: { path: { interview_id: id } },
+      signal: combined,
+    }),
+  );
+}
+
 export function createVoiceSession(id: string, signal?: AbortSignal) {
   return request(TIMEOUT_MS.standard, signal, combined =>
     client.POST("/api/interviews/{interview_id}/session", {

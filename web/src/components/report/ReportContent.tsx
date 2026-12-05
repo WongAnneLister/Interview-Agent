@@ -3,6 +3,7 @@
 import { useEffect, useRef } from "react";
 import type { components } from "@/lib/api/schema";
 import { formatScore, formatOffset, groupQuestions, locateQuote, turnIndex } from "@/lib/report";
+import { formatDuration } from "@/lib/playback";
 import { turnRoleLabels } from "@/lib/labels";
 import { IconChevronDown, IconChevronUp } from "@/components/icons";
 
@@ -11,25 +12,32 @@ export type Selection = { turnId: string; quote: string };
 
 type QuoteProps = {
   turns: ReturnType<typeof turnIndex> | null;
-  onSelect: (turnId: string, quote: string) => void;
+  /** 点引用：定位到转写里这句话；有录音时从 startMs 开始播放（PR-35）。 */
+  onSelect: (turnId: string, quote: string, startMs: number) => void;
+  canPlay?: boolean;
 };
 
 export function QuoteButton({
   evidence,
   turns,
   onSelect,
+  canPlay = false,
 }: QuoteProps & { evidence: S["EvidenceQuote"] }) {
   const missing = turns !== null && !turns.has(evidence.turn_id);
+  const hint = canPlay ? "从这句话开始播放录音" : "在对话记录里找到这句话";
   return (
     <button
       type="button"
       className="group flex w-full min-w-0 cursor-pointer items-baseline gap-2 border-l-2 border-accent-line py-0.5 pl-3 text-left text-sm text-ink-soft transition-colors hover:border-accent disabled:cursor-not-allowed disabled:opacity-50"
       disabled={missing}
-      title={missing ? "对话记录里找不到这句话" : turns ? "在对话记录里找到这句话" : "对话记录加载后可以定位"}
-      onClick={() => onSelect(evidence.turn_id, evidence.quote)}
+      title={missing ? "对话记录里找不到这句话" : turns ? hint : "对话记录加载后可以定位"}
+      onClick={() => onSelect(evidence.turn_id, evidence.quote, evidence.start_ms)}
     >
       <span className="min-w-0 flex-1 font-serif group-hover:text-ink">“{evidence.quote}”</span>
-      <span className="shrink-0 text-xs text-faint">{formatOffset(evidence.start_ms)}</span>
+      <span className="shrink-0 text-xs text-faint">
+        {canPlay && <span className="mr-1 text-accent" aria-hidden>▶</span>}
+        {formatOffset(evidence.start_ms)}
+      </span>
     </button>
   );
 }
@@ -140,7 +148,11 @@ function FeedbackList({ title, items, tone }: { title: string; items: string[]; 
   );
 }
 
-export function QuestionFeedback({ questions, ...props }: QuoteProps & { questions: S["QuestionReview"][] }) {
+export function QuestionFeedback({
+  questions,
+  durations,
+  ...props
+}: QuoteProps & { questions: S["QuestionReview"][]; durations?: Map<string, number> }) {
   const groups = groupQuestions(questions);
   return (
     <section className="flex flex-col gap-4">
@@ -155,7 +167,12 @@ export function QuestionFeedback({ questions, ...props }: QuoteProps & { questio
                 <span className="w-6 shrink-0 font-serif text-lg leading-7 text-faint">{index + 1}</span>
                 <div className="min-w-0">
                   <h3 className="font-serif text-lg leading-7 text-ink">{item.question}</h3>
-                  <p className="mt-1 text-sm text-muted">{item.competency}</p>
+                  <p className="mt-1 text-sm text-muted">
+                    {item.competency}
+                    {durations?.get(item.question_id) ? (
+                      <span className="ml-3 text-faint">回答 {formatDuration(durations.get(item.question_id) ?? 0)}</span>
+                    ) : null}
+                  </p>
                 </div>
               </div>
               <Score value={item.score ?? null} />
@@ -165,16 +182,17 @@ export function QuestionFeedback({ questions, ...props }: QuoteProps & { questio
                 <span className="mr-2 text-sm text-muted">你答了</span>
                 {item.summary}
               </p>
+              <FeedbackList title="答得好的地方" items={item.strengths ?? []} tone="good" />
+              {/* 缺失要点和参考说法并排对照（PR-35） */}
               <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
-                <FeedbackList title="答得好的地方" items={item.strengths ?? []} tone="good" />
                 <FeedbackList title="漏掉或不足" items={item.missing_points ?? []} tone="gap" />
+                {item.improved_answer ? (
+                  <div className="flex flex-col gap-2 bg-wash/60 px-4 py-3">
+                    <h4 className="text-sm text-accent-ink">可以这样答</h4>
+                    <p className="whitespace-pre-wrap leading-relaxed text-ink-soft">{item.improved_answer}</p>
+                  </div>
+                ) : null}
               </div>
-              {item.improved_answer && (
-                <div className="flex flex-col gap-2 bg-wash/60 px-4 py-3">
-                  <h4 className="text-sm text-accent-ink">可以这样答</h4>
-                  <p className="whitespace-pre-wrap leading-relaxed text-ink-soft">{item.improved_answer}</p>
-                </div>
-              )}
               <Quotes {...props} evidence={item.evidence ?? []} />
             </div>
           </article>
@@ -199,13 +217,27 @@ export function TranscriptPanel({
   expanded,
   onToggle,
   selected,
+  playingTurnId = null,
+  onSeek,
 }: {
   turns: S["TranscriptTurnOut"][];
   expanded: boolean;
   onToggle: () => void;
   selected: Selection | null;
+  /** 录音正在播的那一轮，同步高亮（PR-35）。 */
+  playingTurnId?: string | null;
+  /** 有录音时，点某轮的时间从那里开始播放。 */
+  onSeek?: (ms: number) => void;
 }) {
   const target = useRef<HTMLLIElement>(null);
+  const playing = useRef<HTMLLIElement>(null);
+
+  useEffect(() => {
+    // 播放推进到新的一轮时，把它滚到视野里（只在没有手动选中的引用时，避免和定位抢）
+    if (expanded && playingTurnId && playing.current) {
+      playing.current.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+  }, [expanded, playingTurnId]);
 
   useEffect(() => {
     if (expanded && selected && target.current) {
@@ -241,20 +273,33 @@ export function TranscriptPanel({
               const active = selected?.turnId === turn.id;
               const match = active ? locateQuote(turn.text, selected.quote) : null;
               const isInterviewer = turn.role === "interviewer";
+              const isPlaying = playingTurnId === turn.id;
               return (
                 <li
                   key={turn.id}
-                  ref={active ? target : undefined}
+                  ref={active ? target : isPlaying ? playing : undefined}
                   tabIndex={-1}
+                  aria-current={isPlaying ? "true" : undefined}
                   className={`grid grid-cols-[4.5rem_minmax(0,1fr)] gap-4 border-b border-line-soft py-3 outline-none ${
                     active ? "bg-accent-wash/60" : isInterviewer ? "" : "bg-wash/40"
-                  }`}
+                  } ${isPlaying ? "border-l-2 border-l-accent" : ""}`}
                 >
                   <span className="pl-1 text-right">
                     <span className={`block font-serif text-sm ${isInterviewer ? "text-muted" : "text-accent"}`}>
                       {turnRoleLabels[turn.role] || turn.role}
                     </span>
-                    <span className="block text-[11px] text-faint">{formatOffset(turn.start_ms)}</span>
+                    {onSeek ? (
+                      <button
+                        type="button"
+                        className="cursor-pointer text-[11px] text-faint underline-offset-2 hover:text-accent hover:underline"
+                        title="从这里开始播放录音"
+                        onClick={() => onSeek(turn.start_ms)}
+                      >
+                        {formatOffset(turn.start_ms)}
+                      </button>
+                    ) : (
+                      <span className="block text-[11px] text-faint">{formatOffset(turn.start_ms)}</span>
+                    )}
                   </span>
                   <p className="whitespace-pre-wrap pr-2 leading-relaxed text-ink wrap-anywhere">
                     {!active ? (

@@ -2,11 +2,14 @@
 
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { LoadingNotice } from "@/components/LoadingNotice";
 import { ReportSummary, CompetencyList, QuestionFeedback, TranscriptPanel, type Selection } from "@/components/report/ReportContent";
+import { RecordingPlayer, type PlayerHandle } from "@/components/report/RecordingPlayer";
+import { activeTurnId, answerDurations, reportMarkdown } from "@/lib/playback";
 import { turnIndex } from "@/lib/report";
+import { useRecording } from "@/lib/report/useRecording";
 import { useReport } from "@/lib/report/useReport";
 import { buttonPrimary, buttonSecondary } from "@/lib/styles";
 
@@ -20,19 +23,42 @@ function ReportSession({ id }: { id: string }) {
   const [expanded, setExpanded] = useState(false);
   const [selected, setSelected] = useState<Selection | null>(null);
   const body = report.status === "ready" ? report.data?.report : null;
+  const recording = useRecording(id, report.status === "ready");
+  const player = useRef<PlayerHandle>(null);
+  const [playingMs, setPlayingMs] = useState<number | null>(null);
+  const canPlay = recording.status === "ready" && recording.recording !== null;
 
   const turns = useMemo(
     () => (report.transcript ? turnIndex(report.transcript.turns) : null),
     [report.transcript],
   );
+  const durations = useMemo(
+    () => (report.transcript ? answerDurations(report.transcript.turns) : undefined),
+    [report.transcript],
+  );
+  const playingTurnId =
+    playingMs !== null && report.transcript ? activeTurnId(report.transcript.turns, playingMs) : null;
 
   const quotes = {
     turns,
-    onSelect(turnId: string, quote: string) {
+    canPlay,
+    onSelect(turnId: string, quote: string, startMs: number) {
       setExpanded(true);
       setSelected({ turnId, quote });
+      if (canPlay) player.current?.play(startMs);
     },
   };
+
+  function exportMarkdown() {
+    if (!body) return;
+    const text = reportMarkdown(id, body, report.transcript?.turns ?? null);
+    const url = URL.createObjectURL(new Blob([text], { type: "text/markdown;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `面试报告-${id.slice(0, 8)}.md`;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
 
   return (
     <div className="flex min-w-0 flex-col gap-12">
@@ -42,13 +68,22 @@ function ReportSession({ id }: { id: string }) {
           <p className="text-xs text-faint">编号 {id}</p>
         </div>
         {body && (
-          <button
-            type="button"
-            className="cursor-pointer text-sm text-muted underline-offset-4 hover:text-ink hover:underline print:hidden"
-            onClick={() => window.print()}
-          >
-            打印或存成 PDF
-          </button>
+          <div className="flex flex-wrap gap-4 print:hidden">
+            <button
+              type="button"
+              className="cursor-pointer text-sm text-muted underline-offset-4 hover:text-ink hover:underline"
+              onClick={exportMarkdown}
+            >
+              导出 Markdown
+            </button>
+            <button
+              type="button"
+              className="cursor-pointer text-sm text-muted underline-offset-4 hover:text-ink hover:underline"
+              onClick={() => window.print()}
+            >
+              打印或存成 PDF
+            </button>
+          </div>
         )}
       </header>
 
@@ -105,8 +140,22 @@ function ReportSession({ id }: { id: string }) {
       {body && (
         <>
           <ReportSummary report={body} />
+
+          {canPlay && recording.recording && (
+            <section className="sticky top-0 z-10 flex flex-col gap-2 border-y border-line bg-paper py-3 print:hidden">
+              <h2 className="text-sm text-muted">面试录音 · 点任意一句原话，从那里开始播放</h2>
+              <RecordingPlayer
+                ref={player}
+                recording={recording.recording}
+                fresh={recording.fresh}
+                onTime={setPlayingMs}
+              />
+            </section>
+          )}
+          <ErrorNotice error={recording.error} onRetry={() => void recording.reload()} />
+
           <CompetencyList items={body.competencies} {...quotes} />
-          <QuestionFeedback questions={body.questions} {...quotes} />
+          <QuestionFeedback questions={body.questions} durations={durations} {...quotes} />
 
           <ErrorNotice
             error={report.transcriptError}
@@ -123,6 +172,8 @@ function ReportSession({ id }: { id: string }) {
               expanded={expanded}
               onToggle={() => setExpanded((value) => !value)}
               selected={selected}
+              playingTurnId={playingTurnId}
+              onSeek={canPlay ? (ms) => player.current?.play(ms) : undefined}
             />
           )}
 
