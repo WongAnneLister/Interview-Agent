@@ -146,6 +146,7 @@ make web-dev   # 前端，在计划页点“开始语音面试”
 - 录音（PR-34）：每次语音会话录下双方声音，会话结束后转成单声道 MP3（48 kbps）存进 `recordings` 桶并写 `recordings` 表；续面时一场有多段。`GET /api/interviews/{id}/recording` 返回各段的签名链接（15 分钟有效）和它在面试时间轴上的起点 `start_ms`。`make recordings-cleanup` 删除超过 `RECORDING_RETENTION_DAYS`（默认 30 天）的录音，`args=--dry-run` 只统计。`RECORDING_ENABLED=false` 时不录。
 - 英文模式（PR-37）：英文面试的面试官、实时评估、报告用独立的英文提示词（`*_en.md`），按英语非母语的候选人设计（常用词短句、没听懂时拆小举例、不因语法口音扣分）。`TTS_VOICE_EN`、`TTS_EXTRA_BODY_EN`（如英文语速）、`STT_LANGUAGE_HINT_EN` 按语言单独配置。评测有英文材料 `en_backend`、`en_ai_app` 和只配英文材料的人设 `non_native`：`make eval args="--fixtures en_backend,en_ai_app"`。
 - 报告页回放（PR-35）：有录音的面试在报告页顶部显示播放器（签名链接快过期时自动换新）；点任一句原话或转写里的时间，从那里开始播放，转写同步高亮正在播的那一轮。每道题显示回答时长，缺失要点和参考说法并排对照；可导出报告和转写为 Markdown。已知限制：面试官发言的时间记的是候选人说完的时刻，高亮比实际开口早 2–5 秒。
+- 面试历史与删除（PR-36）：首页列出全部面试（最新在前，可加载更多），显示岗位、时间、类型、语言、状态和总分；删除前二次确认，删除会清掉这场面试的对话、评估、报告、指标、计划和录音文件（用量记录保留）。`GET /api/interviews`、`DELETE /api/interviews/{id}`；删文件失败时用 `make recordings-cleanup args=--orphans` 补删。
 - 停止 worker：按一次 Ctrl+C 后不再接新面试，等进行中的面试结束再退出（最长 `LIVEKIT_DRAIN_TIMEOUT_S` 秒）；再按一次强制退出。
 - 轮次策略（PR-30）：面试官问确认类短问题时停顿 0.6 秒就算说完，开放回答 1.2 秒（轮次检测认为没说完时最多等 3 秒），都在 `.env` 的 `TURN_*` 里调。面试官说话时可以直接打断（PR-31，至少说 0.6 秒、2 个字或词才算，“嗯”“对”这类应答词不打断，`TURN_INTERRUPTION_*`）。说“我想一下”面试官会安静等待（`TURN_THINK_TIMEOUT_S`），说“我说完了 / 就这些”立即接话；词表在 `backend/config/turn_keywords.yaml`。轮次检测用本机的小模型（随依赖安装，不用下载，音频不出本机，见 challenges C34）。worker 日志里的 `turn_policy_applied`、`voice_turn_committed`、`voice_reply_started` 用来调参。
 

@@ -16,12 +16,18 @@ export default function RootLayout({
         <header className="border-b border-line">
           <div className="mx-auto flex max-w-4xl items-baseline justify-between gap-4 px-4 py-4 sm:px-8">
             <Link
-              href="/new"
+              href="/"
               className="font-serif text-lg font-semibold tracking-wide text-ink"
             >
               面试练习室
             </Link>
             <nav className="flex items-baseline gap-5 text-sm">
+              <Link
+                href="/"
+                className="text-muted underline-offset-4 hover:text-ink hover:underline"
+              >
+                面试记录
+              </Link>
               <Link
                 href="/questions"
                 className="text-muted underline-offset-4 hover:text-ink hover:underline"

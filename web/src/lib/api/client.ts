@@ -169,6 +169,26 @@ export function getTranscript(id: string, signal?: AbortSignal) {
   );
 }
 
+export function listInterviews(offset: number, limit = 20, signal?: AbortSignal) {
+  return request(TIMEOUT_MS.standard, signal, combined =>
+    client.GET("/api/interviews", { params: { query: { limit, offset } }, signal: combined }),
+  );
+}
+
+/** 删除成功返回 204、没有响应体，不能走 request()（它把空响应当错误）。 */
+export async function deleteInterview(id: string, signal?: AbortSignal): Promise<void> {
+  const timer = AbortSignal.timeout(TIMEOUT_MS.standard);
+  const combined = signal ? AbortSignal.any([signal, timer]) : timer;
+  try {
+    await client.DELETE("/api/interviews/{interview_id}", {
+      params: { path: { interview_id: id } },
+      signal: combined,
+    });
+  } catch (error) {
+    throw toTransportError(error, combined);
+  }
+}
+
 export function getRecording(id: string, signal?: AbortSignal) {
   return request(TIMEOUT_MS.standard, signal, combined =>
     client.GET("/api/interviews/{interview_id}/recording", {
