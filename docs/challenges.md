@@ -652,3 +652,13 @@
   - **转码占用会话收尾时间**：30 分钟录音转码约 8 秒、上传约 1.4 秒（[实测](benchmarks/findings.md)）；和等报告同时进行，会话收尾时限改成 max(报告, 录音 120 秒) + 60 秒。
   - **worker 崩溃会丢这一段**：原始录音在临时目录里，只有会话正常收尾才转码上传。崩溃时这一段没有；以后需要的话，可以在启动时检查临时目录里的残留并补传。
 - **状态**：已实现，单元测试覆盖对齐（误差 < 60 ms）、单声道合成、权限和清理；待一场真实语音面试验证（PR-35 做播放器时一起看）。
+
+## C51 第一次真实语音面试：面试官一直不进房间
+
+- **时间**：2026-12-05，PR-31/33/34 之后第一次真人语音实测。
+- **问题一：worker 一接到面试就崩溃**。`entrypoint` 在 `session.start()` 之前调用 `ctx.room.local_participant.register_rpc_method(...)`；LiveKit Agents 1.8.11 里房间是在 `session.start()` 里才连上的，连上之前访问 `local_participant` 直接抛 `cannot access local participant before connecting`。任务 1 秒内结束，LiveKit 日志里却记成 `job ended JS_SUCCESS`，前端只看到“等待面试官”。单元测试里没有跑过 `entrypoint` 连真实房间这一段，所以没测出来。
+  - **修复**：RPC 注册挪到 `session.start()` 之后。控制命令都由候选人点按钮发起，晚注册这零点几秒没有影响。
+- **问题二：开发机 CPU 高时 worker 把自己标成满载**。生产模式（`make worker` 用的 `start`）下 worker 用整机 CPU 占用率算负载，超过 0.7 就向 LiveKit 报“满载”，这时新开的面试不会派给它（LiveKit 日志：`not dispatching agent job since no worker is available`）。M1 Pro 开着浏览器、虚拟机、编辑器时 1 分钟平均负载 19（8 核），worker 在 0.45–0.95 之间来回切换，面试官能不能进来全看运气。
+  - **修复**：新增 `LIVEKIT_LOAD_THRESHOLD`（默认 0.7，范围 0–1，框架规定生产模式不能超过 1），本机 `.env` 设为 1。生产部署在专用机器上保持 0.7。
+- **另外**：一个房间只在创建时派一次面试官。任务崩溃后刷新页面会回到同一个房间，不会重新派；要等房间里没人约 20 秒自动关闭，或者新开一场面试。
+- **状态**：已修复，2026-12-05 重启 worker 后真人实测面试官能正常进房间。

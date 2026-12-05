@@ -146,6 +146,9 @@ class LiveKitSettings(BaseSettings):
     worker_idle_processes: int = Field(default=1, ge=0)
     # worker 收到停止信号后等进行中的面试结束的最长时间（秒）：最长 30 分钟的面试加余量
     drain_timeout_s: int = Field(default=2400, gt=0)
+    # worker 的负载门槛：整机 CPU 占用率超过它就标成“满载”，LiveKit 不再派新面试过来。
+    # 框架生产默认 0.7；开发机同时开着浏览器等程序，CPU 常在 0.7 上下，面试官会进不来（C51）
+    load_threshold: float = Field(default=0.7, gt=0, le=1)
     # 排查用：设了目录就把每段送给识别的音频存成 wav、识别事件存成 jsonl（含候选人原话，只在本机）
     debug_audio_dir: Path | None = None
 

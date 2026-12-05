@@ -69,6 +69,7 @@ def test_server_is_configured_from_settings(monkeypatch: pytest.MonkeyPatch) -> 
     settings.livekit.agent_name = "interview-test"
     settings.livekit.worker_idle_processes = 2
     settings.livekit.drain_timeout_s = 1800
+    settings.livekit.load_threshold = 1.0
     settings.report.total_timeout_s = 90
     server: Any = build_server(settings)
     assert server._agent_name == "interview-test"
@@ -77,6 +78,7 @@ def test_server_is_configured_from_settings(monkeypatch: pytest.MonkeyPatch) -> 
     assert server._session_end_fnc is on_session_end
     assert server._session_end_timeout == 180  # max(报告 90 秒, 录音保存 120 秒) + 60 秒余量
     assert (server._num_idle_processes, server._drain_timeout) == (2, 1800)
+    assert server._load_threshold == 1.0
     assert (server._ws_url, server._api_key, server._api_secret) == ("ws://x", "k", "s")
     assert (server._host, server._prometheus_port) == ("127.0.0.1", None)  # 可观测性关闭时不暴露
 

@@ -521,6 +521,7 @@ def build_server(settings: Settings) -> AgentServer:
         setup_fnc=prewarm,
         num_idle_processes=livekit.worker_idle_processes,
         drain_timeout=livekit.drain_timeout_s,
+        load_threshold=livekit.load_threshold,
         session_end_timeout=max(settings.report.total_timeout_s, RECORDING_SAVE_TIMEOUT_S)
         + SESSION_END_MARGIN_S,
         host="127.0.0.1",  # 健康检查和 /metrics 只给本机（VPS 上的 Prometheus 经隧道来抓）
@@ -668,9 +669,6 @@ async def entrypoint(ctx: JobContext) -> None:
         recording=job.recording,
     )
     job.agent = agent
-    ctx.room.local_participant.register_rpc_method(
-        COMMAND_METHOD, command_handler(agent, candidate_identity(meta.user_id))
-    )
     session = AgentSession[None](
         vad=ctx.proc.userdata["vad"],
         stt=stt,
@@ -686,6 +684,11 @@ async def entrypoint(ctx: JobContext) -> None:
         room=ctx.room,
         room_options=room_io.RoomOptions(delete_room_on_close=True, text_input=False),
         record=False,
+    )
+    # session.start 才连上房间；连上之前访问 local_participant 会抛异常，任务直接崩溃。
+    # 命令都由候选人点按钮发起，晚注册的这一小段时间不影响。
+    ctx.room.local_participant.register_rpc_method(
+        COMMAND_METHOD, command_handler(agent, candidate_identity(meta.user_id))
     )
     log.info(
         "voice_session_started",
