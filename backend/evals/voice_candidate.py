@@ -1,7 +1,8 @@
 """语音层评测的模拟候选人（PR-38）：以普通参与者身份进 LiveKit 房间，说话、听面试官。
 
-- 说：文字用百炼合成（和面试官不同的音色），PCM 按实时速度送进麦克风轨道。没话说时也持续送
-  静音帧——没有音频帧的话面试官那边的 VAD 判断不了“停下了”。
+- 说：默认用 macOS 自带的 say 合成（免费、离线；百炼合成按字符计费，第一次评测里候选人这一侧
+  占了总费用的 57%），没有 say 时用百炼（和面试官不同的音色）。PCM 按实时速度送进麦克风轨道。
+  没话说时也持续送静音帧——没有音频帧的话面试官那边的 VAD 判断不了“停下了”。
 - 听：面试官的状态读 worker 的 interview.events（listening / thinking / speaking …），
   面试官说的话读 LiveKit Agents 的 lk.transcription 字幕（和播放同步，被打断时停在打断处）。
   字幕流里也有对候选人自己的转写，按 lk.transcribed_track_id 等于自己的轨道区分开。
@@ -13,17 +14,21 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
+import tempfile
 import time
+import wave
 from collections import deque
-from collections.abc import AsyncIterator, Callable, Coroutine
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import structlog
 from livekit import rtc
 
 from interview.providers.base import TTSProvider
-from interview.voice.events import EVENTS_TOPIC
+from interview.voice.events import COMMAND_METHOD, EVENTS_TOPIC
 
 log = structlog.get_logger(__name__)
 
@@ -35,6 +40,57 @@ TRANSCRIPTION_TOPIC = "lk.transcription"
 TRACK_ATTRIBUTE = "lk.transcribed_track_id"
 
 
+Synthesize = Callable[[str], Awaitable[bytes]]  # 文字 → 24 kHz 单声道 PCM16
+MAC_VOICES = {"en": "Samantha", "zh": "Tingting"}
+
+
+def mac_say_available() -> bool:
+    return shutil.which("say") is not None
+
+
+def mac_say(language: str) -> Synthesize:
+    """macOS 自带的 say：免费、离线，直接输出 24 kHz 单声道 16 位 WAV。"""
+    voice = MAC_VOICES.get(language, MAC_VOICES["en"])
+
+    async def synthesize(text: str) -> bytes:
+        with tempfile.TemporaryDirectory(prefix="voice-eval-") as directory:
+            path = Path(directory) / "say.wav"
+            process = await asyncio.create_subprocess_exec(
+                "say",
+                "-v",
+                voice,
+                "-o",
+                str(path),
+                "--file-format=WAVE",
+                f"--data-format=LEI16@{RATE}",
+                text,
+            )
+            if await process.wait() != 0:
+                raise RuntimeError(f"say 合成失败（退出码 {process.returncode}）")
+            with wave.open(str(path)) as audio:
+                return audio.readframes(audio.getnframes())
+
+    return synthesize
+
+
+def provider_tts(tts: TTSProvider, *, voice: str, language: str) -> Synthesize:
+    """百炼合成（按字符计费）。"""
+
+    async def synthesize(text: str) -> bytes:
+        async def chunks() -> AsyncIterator[str]:
+            yield text
+
+        audio = bytearray()
+        async with tts.synthesize(
+            chunks(), voice=voice, language=language, sample_rate=RATE
+        ) as stream:
+            async for chunk in stream:
+                audio.extend(chunk)
+        return bytes(audio)
+
+    return synthesize
+
+
 @dataclass(frozen=True, slots=True)
 class StateChange:
     at: float  # time.monotonic()
@@ -42,10 +98,8 @@ class StateChange:
 
 
 class VoiceCandidate:
-    def __init__(self, tts: TTSProvider, *, voice: str, language: str) -> None:
-        self._tts = tts
-        self._voice = voice
-        self._language = language
+    def __init__(self, synthesize: Synthesize) -> None:
+        self._synthesize = synthesize
         self._room = rtc.Room()
         self._source = rtc.AudioSource(RATE, 1, queue_size_ms=100)
         self._queue: deque[bytes] = deque()
@@ -141,16 +195,22 @@ class VoiceCandidate:
     # ---- 说 ----
 
     async def synthesize(self, text: str) -> bytes:
-        async def chunks() -> AsyncIterator[str]:
-            yield text
+        return await self._synthesize(text)
 
-        audio = bytearray()
-        async with self._tts.synthesize(
-            chunks(), voice=self._voice, language=self._language, sample_rate=RATE
-        ) as stream:
-            async for chunk in stream:
-                audio.extend(chunk)
-        return bytes(audio)
+    async def end_interview(self) -> None:
+        """像候选人点“结束面试”一样发 end 命令（RPC interview.command），面试官收尾后生成报告。"""
+        agents = [
+            p
+            for p in self._room.remote_participants.values()
+            if p.kind == rtc.ParticipantKind.PARTICIPANT_KIND_AGENT
+        ] or list(self._room.remote_participants.values())
+        if not agents:
+            return
+        await self._room.local_participant.perform_rpc(
+            destination_identity=agents[0].identity,
+            method=COMMAND_METHOD,
+            payload=json.dumps({"command": "end"}),
+        )
 
     def enqueue(self, pcm: bytes) -> None:
         for start in range(0, len(pcm), FRAME_BYTES):

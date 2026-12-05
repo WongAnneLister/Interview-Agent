@@ -54,12 +54,23 @@ def test_summary_and_markdown() -> None:
     assert "完成率 50%" in md and "误打断 1 次" in md and "worker 没进房间" in md
 
 
-def test_split_in_half_breaks_mid_sentence() -> None:
-    from evals.voice_run import split_in_half
+def test_pause_goes_into_the_quietest_gap_near_the_middle() -> None:
+    import numpy as np
 
-    # 不断在句末：模拟半句话里的停顿
-    assert split_in_half("I built it. It was fast. We shipped it.") == (
-        "I built it. It",
-        "was fast. We shipped it.",
-    )
-    assert split_in_half("one two three four") == ("one two", "three four")
+    from evals.voice_run import quiet_split
+
+    frame = 480  # 10 毫秒 @ 24 kHz、16 位
+    loud = (np.ones(240, dtype="<i2") * 3000).tobytes()
+    quiet = bytes(frame)
+    pcm = loud * 45 + quiet + loud * 54  # 第 45 帧（45%）是词间空隙
+    assert quiet_split(pcm, frame) == 45 * frame
+    assert quiet_split(b"", frame) == 0
+
+
+def test_cap_answer_cuts_at_a_sentence_end() -> None:
+    from evals.voice_run import cap_answer
+
+    text = "First point about the queue. " * 20
+    capped = cap_answer(text, 100)
+    assert len(capped) <= 100 and capped.endswith(".")
+    assert cap_answer("short answer.", 100) == "short answer."

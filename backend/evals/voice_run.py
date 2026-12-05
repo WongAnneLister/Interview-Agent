@@ -5,7 +5,9 @@
 evals/results/voice_<时间>.md / .json。
 
 运行前需要：make tunnel（数据库、对象存储）、make livekit、make worker。不需要 API 和前端。
-语音只能按真实时间跑：每场约 15 分钟，默认 2 场依次进行（同时跑会把本机 CPU 吃满，延迟失真）。
+语音只能按真实时间跑。为了省钱（第一次评测两场 2.38 元，候选人这一侧的百炼合成占 57%）：
+候选人默认用 macOS 的 say 发声（免费），回答截到 MAX_ANSWER_CHARS，第 MAX_ANSWERS 次回答后
+像点“结束面试”一样提前结束，默认只跑“英语非母语”一场。一场约 8–10 分钟。
 
 用法：python -m evals.voice_run [--fixtures en_backend] [--personas average,non_native]
                                 [--voice Cherry]
@@ -17,13 +19,13 @@ import argparse
 import asyncio
 import json
 import random
-import re
 import sys
 import time
 import uuid
 from dataclasses import asdict
 from datetime import datetime
 
+import numpy as np
 import structlog
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -33,12 +35,19 @@ from evals.data import EVALS_DIR, Fixture, Persona, load_fixtures, load_personas
 from evals.data import select as pick
 from evals.prep_cache import PrepCache
 from evals.session import EVAL_DURATION_MIN, EvalContext, _plan  # pyright: ignore[reportPrivateUsage]
-from evals.voice_candidate import VoiceCandidate
+from evals.voice_candidate import (
+    FRAME_BYTES,
+    VoiceCandidate,
+    mac_say,
+    mac_say_available,
+    provider_tts,
+)
 from evals.voice_metrics import (
     BACKCHANNEL_GRACE_S,
     BARGE_STOP_S,
     PAUSE_S,
     THINK_S,
+    Behavior,
     VoiceSessionResult,
     behavior_for,
     check_backchannel,
@@ -59,8 +68,10 @@ from interview.voice.session import candidate_token
 EVAL_EMAIL = "eval@localhost"
 RESULTS_DIR = EVALS_DIR / "results"
 DEFAULT_FIXTURES = ["en_backend"]
-DEFAULT_PERSONAS = ["average", "non_native"]
-CANDIDATE_VOICE = "Cherry"  # 和面试官（Ryan）不同的音色
+DEFAULT_PERSONAS = ["non_native"]
+CANDIDATE_VOICE = "Cherry"  # --speech tts 时用的百炼音色，和面试官（Ryan）不同
+MAX_ANSWERS = 8  # 四种脚本行为在第 3–6 次，之后再答两次就结束
+MAX_ANSWER_CHARS = 320  # 模拟候选人常一说四五十秒，比真人长，也最费合成和识别
 JOIN_TIMEOUT_S = 90.0  # worker 进房间、开场白说完
 REPLY_TIMEOUT_S = 120.0  # 候选人说完到面试官把话轮交回
 REPORT_TIMEOUT_S = 180.0
@@ -76,16 +87,27 @@ SETTLE_S = 1.0  # 回到 listening 后稳定这么久才算面试官说完
 log = structlog.get_logger(__name__)
 
 
-def split_in_half(text: str) -> tuple[str, str]:
-    """在中间附近断开，且不断在句末：模拟边想边说时半句话里的停顿。
+def cap_answer(text: str, limit: int = MAX_ANSWER_CHARS) -> str:
+    """截到 limit 字符以内，尽量断在句末。"""
+    if len(text) <= limit:
+        return text
+    head = text[:limit]
+    cut = max(head.rfind(mark) for mark in ".!?。！？")
+    return head[: cut + 1] if cut >= limit // 2 else head.rsplit(" ", 1)[0]
 
-    句末停 2 秒以上，英文模式本来就算说完，不是这项要测的。
+
+def quiet_split(pcm: bytes, frame_bytes: int = FRAME_BYTES) -> int:
+    """整段语音中间 40%–60% 里能量最低的那一帧（多半是词间空隙）的字节位置，停顿插在这里。
+
+    分开合成前后两半不行：前半句会被念成句末的降调，轮次模型据此判断说完了，测不到“半句里犹豫”。
     """
-    words = text.split()
-    middle = max(1, len(words) // 2)
-    while middle < len(words) - 1 and re.search(r"[.!?。！？]$", words[middle - 1]):
-        middle += 1
-    return " ".join(words[:middle]), " ".join(words[middle:])
+    frames = len(pcm) // frame_bytes
+    if frames < 3:
+        return (frames // 2) * frame_bytes
+    samples = np.frombuffer(pcm[: frames * frame_bytes], dtype="<i2").astype(np.float32)
+    energy = np.sqrt(np.mean(samples.reshape(frames, -1) ** 2, axis=1))
+    low, high = int(frames * 0.4), max(int(frames * 0.6), int(frames * 0.4) + 1)
+    return (low + int(np.argmin(energy[low:high]))) * frame_bytes
 
 
 async def wait_interviewer_turn(candidate: VoiceCandidate, timeout_s: float) -> bool:
@@ -106,15 +128,21 @@ async def wait_interviewer_turn(candidate: VoiceCandidate, timeout_s: float) -> 
     return False
 
 
+MISSED = -1.0  # 面试官已经说完，没机会插话：顺延到下一次
+
+
 async def interrupt_while_speaking(
     candidate: VoiceCandidate, phrase: str, delay_s: float
 ) -> float | None:
-    """面试官开口 delay_s 秒后说 phrase；返回说完后面试官多久停下（没停返回 None）。"""
+    """面试官开口 delay_s 秒后说 phrase；返回面试官多久后停下。
+
+    面试官没停返回 None；它已经说完、没机会插话返回 MISSED。
+    """
     if not await candidate.wait_state(lambda s: s == "speaking", REPLY_TIMEOUT_S):
-        return None
+        return MISSED
     await asyncio.sleep(delay_s)
     if candidate.state != "speaking":
-        return None
+        return MISSED
     pcm = await candidate.synthesize(phrase)
     started = time.monotonic()
     candidate.enqueue(pcm)
@@ -130,10 +158,13 @@ async def drive(
     if not await wait_interviewer_turn(candidate, JOIN_TIMEOUT_S):
         result.error = "面试官没有进房间或没有开口（worker 在运行吗？）"
         return
+    carried: list[Behavior] = []
     while not candidate.ended.is_set() and time.monotonic() < deadline:
         said = candidate.take_interviewer_text()
         result.answers += 1
         behavior = behavior_for(result.answers)
+        if behavior == "normal" and carried:
+            behavior = carried.pop(0)  # 上次没机会插话的，这次再试
         if behavior == "think":
             await candidate.say(THINK_PHRASE[language])
             quiet_from = time.monotonic()
@@ -141,32 +172,49 @@ async def drive(
             await candidate.drained()
             spoke = candidate.first_change_after(quiet_from, {"speaking"})
             result.checks.append(check_quiet("think", spoke, THINK_S))
-        answer = await sim.answer(said or "(the interviewer said nothing)")
+        answer = cap_answer(await sim.answer(said or "(the interviewer said nothing)"))
+        sim.history[-1] = ("candidate", answer)
         if behavior == "pause":
-            first, second = split_in_half(answer)
-            await candidate.say(first)
+            pcm = await candidate.synthesize(answer)
+            cut = quiet_split(pcm)
+            candidate.enqueue(pcm[:cut])
+            await candidate.drained()
             paused_at = time.monotonic()
             candidate.enqueue_silence(PAUSE_S)
             await candidate.drained()
             spoke = candidate.first_change_after(paused_at, {"thinking", "speaking"})
             result.checks.append(check_quiet("pause", spoke, PAUSE_S))
-            await candidate.say(second)
+            candidate.enqueue(pcm[cut:])
+            await candidate.drained()
         else:
             await candidate.say(answer)
-        if behavior == "backchannel":
-            # 开口 2 秒后再插：过渡语（“Mm-hmm.”）很短，太早会插在过渡语和正文之间
-            stopped = await interrupt_while_speaking(candidate, BACKCHANNEL[language], 2.0)
-            result.checks.append(check_backchannel(stopped))
-        elif behavior == "barge_in":
-            stopped = await interrupt_while_speaking(candidate, BARGE_IN[language], 1.5)
-            result.checks.append(check_barge_in(stopped))
-            if stopped is not None and stopped <= BARGE_STOP_S:
-                sim.history.append(("candidate", BARGE_IN[language]))
-        if not await wait_interviewer_turn(candidate, REPLY_TIMEOUT_S):
+        missed = False
+        if behavior in ("backchannel", "barge_in"):
+            # 开口一会儿再插：过渡语（“Mm-hmm.”）很短，太早会插在过渡语和正文之间
+            phrase = BACKCHANNEL[language] if behavior == "backchannel" else BARGE_IN[language]
+            stopped = await interrupt_while_speaking(
+                candidate, phrase, 1.5 if behavior == "backchannel" else 1.0
+            )
+            if stopped == MISSED:
+                missed = True
+                carried.append(behavior)
+            elif behavior == "backchannel":
+                result.checks.append(check_backchannel(stopped))
+            else:
+                result.checks.append(check_barge_in(stopped))
+                if stopped is not None and stopped <= BARGE_STOP_S:
+                    sim.history.append(("candidate", phrase))
+        if missed and candidate.state in HANDED_BACK:
+            await asyncio.sleep(SETTLE_S)  # 面试官已经说完、轮到候选人：不再等它开口
+        elif not await wait_interviewer_turn(candidate, REPLY_TIMEOUT_S):
             if not candidate.ended.is_set():
                 result.error = (
                     f"第 {result.answers} 次回答后面试官 {REPLY_TIMEOUT_S:.0f} 秒没有交回话轮"
                 )
+            return
+        if result.answers >= MAX_ANSWERS:
+            await candidate.end_interview()  # 面试官收尾后发 ended
+            await candidate.wait_state(lambda _s: False, REPLY_TIMEOUT_S)
             return
 
 
@@ -205,7 +253,12 @@ async def collect(
 
 
 async def run_session(
-    ec: EvalContext, settings: Settings, fixture: Fixture, persona: Persona, voice: str
+    ec: EvalContext,
+    settings: Settings,
+    fixture: Fixture,
+    persona: Persona,
+    voice: str,
+    speech: str,
 ) -> VoiceSessionResult:
     interview_id = uuid.uuid4()
     result = VoiceSessionResult(fixture.id, persona.id, str(interview_id))
@@ -237,8 +290,11 @@ async def run_session(
             language=fixture.language,
         )
         ctx = ec.ctx(UsageRole.EVAL_HARNESS, interview_id)
+        language = fixture.language.value
         candidate = VoiceCandidate(
-            ec.providers.tts(ctx), voice=voice, language=fixture.language.value
+            mac_say(language)
+            if speech == "say"
+            else provider_tts(ec.providers.tts(ctx), voice=voice, language=language)
         )
         sim = SimulatedCandidate(
             llm=ec.providers.live_eval_llm(ctx),
@@ -265,7 +321,13 @@ async def run(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="语音层自动评测（make eval-voice）")
     parser.add_argument("--fixtures", default=",".join(DEFAULT_FIXTURES))
     parser.add_argument("--personas", default=",".join(DEFAULT_PERSONAS))
-    parser.add_argument("--voice", default=CANDIDATE_VOICE, help="模拟候选人的合成音色")
+    parser.add_argument(
+        "--speech",
+        choices=["say", "tts"],
+        default="say" if mac_say_available() else "tts",
+        help="候选人怎么发声：say = macOS 自带（免费，默认）；tts = 百炼合成（按字符计费）",
+    )
+    parser.add_argument("--voice", default=CANDIDATE_VOICE, help="--speech tts 时的百炼音色")
     args = parser.parse_args(argv)
     personas_all, fixtures_all = load_personas(), load_fixtures()
     personas = [personas_all[i] for i in pick(dict(personas_all), args.personas.split(","), "人设")]
@@ -290,8 +352,8 @@ async def run(argv: list[str] | None = None) -> int:
             for persona in personas:
                 if not persona.fits(fixture):
                     continue
-                print(f"开始 {fixture.id}/{persona.id}（约 {EVAL_DURATION_MIN} 分钟）", flush=True)
-                result = await run_session(ec, settings, fixture, persona, args.voice)
+                print(f"开始 {fixture.id}/{persona.id}（约 10 分钟）", flush=True)
+                result = await run_session(ec, settings, fixture, persona, args.voice, args.speech)
                 results.append(result)
                 print(
                     f"完成 {fixture.id}/{persona.id}：{'完成' if result.completed else '未完成'}"
