@@ -326,6 +326,19 @@ worker 日志：
 - **应答词又误打断**：面试官刚说完过渡语 “Mm-hmm.” 0.8 秒就停下，应答词被识别成 “uh”，当成一轮回答，面试官接 “You paused there. What happened if a message failed?”（C56）。
 - **候选人请求补充被跳过**：评测插话 “Sorry, can I add one more thing about that?” 打断追问后，面试官回 “Thanks. Moving to technical questions now.”，直接进入下一阶段，没让候选人补充。之前几场同一句插话的回应是 “Sure, go ahead.” 这类，这次是模型的回应不稳定，还没查编排器为什么判成换阶段。
 
+### 第四次：请求补充单独处理之后（`voice_2026-12-06_193859`）
+
+| | 结果 |
+| --- | --- |
+| 端到端 P50 / P95 | 2.02 / 5.53 秒（11 轮里 8 轮 2.02–2.03 秒，另三轮 2.6、5.0、6.0 秒） |
+| 抢话 / 误打断 | 0 / 0 |
+| 脚本行为 | 2/4：思考 ✅、应答词 ✅；半句停顿 ❌（2.1 秒）；打断 ❌（1.7 秒） |
+| 费用 / 时长 | 0.21 元 / 5.6 分钟 |
+
+- **请求补充（C59）**：插话 “Sorry, can I add one more thing about that?” 打断面试官后，面试官只回 “Sure, go ahead.”，没有接问题；这一轮没有评估。候选人接着补充的 SQS / Lambda / 死信队列内容按这一题评估（3 分），之后追问次数已满，换到技术阶段。按顺序对应，这一轮端到端约 2.6 秒：固定句不走过渡语缓存，要现合成。
+- **应答词又被当成回答**：同样被识别成 “uh”，用掉一次追问，面试官接 “Take a breath. Think about just one message…”（C56）。
+- **第一题没问到计划里的问题**：面试官问的是 “What was your biggest challenge?”，候选人讲了重复发货和 outbox、幂等键，内容不错，但计划里第一题问的是模板方法流水线，实时评估和最终评估都判“没有回答这一题”，记为无分。原因还没查。
+
 ## 待办与待验证
 
 - [ ] `test_orchestrator.py::test_transition_time_counts_toward_eval_deadline` 偶发失败（2026-12-06 一次）：断言整轮在 0.25 秒内结束，只比 0.2 秒的截止多 0.05 秒余量，整套 make check 时超了，单独跑 5 次都过。
