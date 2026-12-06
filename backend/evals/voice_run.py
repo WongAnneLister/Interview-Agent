@@ -177,11 +177,14 @@ async def interrupt_while_speaking(
     """面试官一段话说了 delay_s 秒时说 phrase；返回面试官多久后停下。
 
     面试官没停返回 None；整段回复都没机会插话返回 MISSED。
+
+    插话的声音先合成好：等说满再合成要 0.5–1.5 秒，短回复（“Right. What about failed
+    messages?”约 2 秒）这时已经说完，插话落在说完之后被记成“没停下”（C56）。
     """
+    pcm = await candidate.synthesize(phrase)
     if not await wait_sustained_speech(candidate, delay_s, REPLY_TIMEOUT_S):
         return MISSED
-    pcm = await candidate.synthesize(phrase)
-    started = time.monotonic()
+    started = time.monotonic()  # 确认还在说之后不再 await，马上发出
     candidate.enqueue(pcm)
     await candidate.drained()
     await asyncio.sleep(BACKCHANNEL_GRACE_S + 0.5)

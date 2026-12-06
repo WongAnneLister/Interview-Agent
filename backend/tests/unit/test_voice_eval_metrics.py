@@ -137,3 +137,43 @@ async def test_barge_in_waits_past_a_short_transition_for_the_body(
     # 整段回复都很短：交回话轮后不再插
     short = FakeInterviewer([(0.0, "speaking"), (0.03, "listening")])
     assert not await wait_sustained_speech(short, 0.08, 1.0)
+
+
+class FakeCandidate(FakeInterviewer):
+    """插话用：合成要 0.2 秒，记下发出插话时面试官的状态。"""
+
+    def __init__(self, script: list[tuple[float, str]]) -> None:
+        super().__init__(script)
+        self.sent_while: str | None = None
+
+    async def synthesize(self, text: str) -> bytes:
+        await asyncio.sleep(0.2)
+        return text.encode()
+
+    def enqueue(self, pcm: bytes) -> None:
+        self.sent_while = self.state
+
+    async def drained(self) -> None:
+        return None
+
+    def first_change_after(self, since: float, values: set[str]) -> float | None:
+        for change in self.states:
+            if change.at >= since and change.value in values:
+                return change.at - since
+        return None
+
+
+async def test_barge_in_is_synthesized_before_waiting_so_a_short_reply_is_not_missed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from typing import Any, cast
+
+    from evals import voice_run
+    from evals.voice_run import interrupt_while_speaking
+
+    monkeypatch.setattr(voice_run, "BACKCHANNEL_GRACE_S", 0.0)
+    # 回复只说 0.2 秒：说满 0.1 秒再合成（0.2 秒）就落在说完之后
+    candidate = FakeCandidate([(0.25, "speaking"), (0.45, "listening")])
+    stopped = await interrupt_while_speaking(cast(Any, candidate), "Sorry, one more thing?", 0.1)
+    assert candidate.sent_while == "speaking"
+    assert stopped is not None and stopped < 0.2
