@@ -102,11 +102,39 @@ def _squash(text: str) -> str:
     return _NOISE.sub("", unicodedata.normalize("NFKC", text).casefold())
 
 
+_WORD = re.compile(r"[^\W_]+(?:'[^\W_]+)?")
+
+
+def _words(text: str) -> list[str]:
+    return _WORD.findall(unicodedata.normalize("NFKC", text).casefold())
+
+
+def answer_units(text: str) -> int:
+    """回答有多长：汉字按字、其余按词（中英混说时两者相加）。"""
+    return len(_CJK.findall(text)) + len(_WORD.findall(_CJK.sub(" ", text)))
+
+
+def ends_dangling(text: str, keywords: TurnKeywords | None = None) -> bool:
+    """转写停在明显没说完的词上（“and / because / 然后 / 因为”），忽略句尾标点（C56）。"""
+    words = _words(text)
+    if not words:
+        return False
+    squashed = "".join(words)
+    for phrase in (keywords or default_keywords()).dangling:
+        if _CJK.search(phrase):
+            if squashed.endswith(phrase.replace(" ", "")):
+                return True
+        elif words[-len(phrase.split()) :] == phrase.split():
+            return True
+    return False
+
+
 @dataclass(frozen=True)
 class TurnKeywords:
     think: tuple[str, ...]
     done: tuple[str, ...]
     backchannel: tuple[str, ...] = ()
+    dangling: tuple[str, ...] = ()  # 未压缩：英文要按整词比较（“band” 不算以 “and” 结尾）
 
     @classmethod
     def load(cls, path: Path) -> TurnKeywords:
@@ -123,6 +151,11 @@ class TurnKeywords:
             think=phrases("think"),
             done=phrases("done"),
             backchannel=phrases("backchannel", required=False),
+            dangling=tuple(
+                " ".join(_words(str(p)))
+                for words in cast(dict[str, list[str]], raw.get("dangling") or {}).values()
+                for p in words or []
+            ),
         )
 
 

@@ -8,7 +8,9 @@ import pytest
 
 from interview.domain.turn_intents import (
     TurnKeywords,
+    answer_units,
     clean_english_transcript,
+    ends_dangling,
     ends_with_done,
     is_backchannel,
     is_clarify_request,
@@ -205,3 +207,45 @@ def test_not_backchannels(text: str) -> None:
 )
 def test_clean_english_transcript(raw: str, cleaned: str) -> None:
     assert clean_english_transcript(raw) == cleaned
+
+
+@pytest.mark.parametrize(
+    ("text", "units"),
+    [
+        ("Yes.", 1),
+        ("I'm ready, let's start.", 4),
+        ("我准备好了", 5),
+        ("我用 Redis 做了缓存", 7),  # 中英混说：汉字按字、英文按词
+        ("", 0),
+    ],
+)
+def test_answer_units(text: str, units: int) -> None:
+    assert answer_units(text) == units
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I worked on the order service and",
+        "We chose Kafka because,",
+        "It was, um",
+        "I used it for logging and then",
+        "我先做了压测，然后",
+        "因为。",
+    ],
+)
+def test_dangling_endings(text: str) -> None:
+    assert ends_dangling(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I played in a band",  # 整词比较，band 不算 and
+        "We shipped it on time.",
+        "然后我们上线了。",
+        "",
+    ],
+)
+def test_complete_endings(text: str) -> None:
+    assert not ends_dangling(text)

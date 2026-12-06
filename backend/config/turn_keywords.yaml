@@ -6,6 +6,9 @@
 # done： 候选人明确说答完了。出现在一段转写的句尾时立即结束本轮，不再等停顿判定。
 # backchannel：应答词（PR-31）。面试官说话时候选人只说了这些词（可以连说几个），
 #        不打断面试官，也不当成一轮回答。英文词加引号：YAML 会把 yes / ok 解析成布尔值。
+# dangling：句子明显没说完的结尾词（C56）。转写停在这些词上时，轮次模型判“没说完”的
+#        最长等待放宽到 TURN_DANGLING_MAX_DELAY_S。英文按整词比较，中文按句尾字比较。
+#        只影响“没说完”时等多久，所以 “I think so.” 这种完整句子即使以 so 结尾也照常接话。
 
 think:
   zh:
@@ -84,3 +87,33 @@ backchannel:
     - "sure"
     - "i see"
     - "got it"
+
+dangling:
+  zh:
+    - 然后
+    - 因为
+    - 所以
+    - 但是
+    - 而且
+    - 就是
+    - 那个
+    - 还有
+    - 比如
+    - 或者
+  en:
+    - "and"
+    - "but"
+    - "because"
+    - "so"
+    - "or"
+    - "the"
+    - "a"
+    - "an"
+    - "to"
+    - "of"
+    - "with"
+    - "for"
+    - "um"
+    - "uh"
+    - "and then"
+    - "such as"

@@ -7,6 +7,10 @@
 - “请再说一遍”之后的重复按被重复的那句算。
 
 参数（TURN_*）：min_delay 是判定说完后再等多久；max_delay 是轮次检测模型认为没说完时最多等多久。
+
+候选人说的过程中再按已经听到的话调整（C56，adjust_for_transcript）：
+- 短问题之后说长了（“Ready?” 之后直接开始自我介绍）：改用开放回答的参数；
+- 停在 and / because / 然后 这类没说完的词上：“没说完”最多等 TURN_DANGLING_MAX_DELAY_S。
 """
 
 from __future__ import annotations
@@ -16,6 +20,7 @@ from typing import Literal
 
 from interview.config import TurnSettings
 from interview.domain.state_machine import InterviewState, Phase
+from interview.domain.turn_intents import TurnKeywords, answer_units, ends_dangling
 
 TurnKind = Literal["short", "open"]
 
@@ -49,3 +54,17 @@ def endpointing_for(kind: TurnKind, settings: TurnSettings) -> Endpointing:
     if kind == "short":
         return Endpointing(settings.short_min_delay_s, settings.short_max_delay_s)
     return Endpointing(settings.open_min_delay_s, settings.open_max_delay_s)
+
+
+def adjust_for_transcript(
+    kind: TurnKind, transcript: str, settings: TurnSettings, keywords: TurnKeywords
+) -> Endpointing:
+    """按这一轮已经听到的话（转写可以是半句）给出停顿参数。"""
+    if kind == "short" and answer_units(transcript) >= settings.long_answer_units:
+        kind = "open"
+    endpointing = endpointing_for(kind, settings)
+    if endpointing.max_delay < settings.dangling_max_delay_s and ends_dangling(
+        transcript, keywords
+    ):
+        return Endpointing(endpointing.min_delay, settings.dangling_max_delay_s)
+    return endpointing

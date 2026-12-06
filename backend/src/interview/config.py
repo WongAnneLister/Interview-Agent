@@ -75,12 +75,21 @@ class TurnSettings(BaseSettings):
     # 上限原为 4.0：首次语音评测里轮次模型常判“没说完”而等满 4 秒，
     # 端到端 P50 4.5 秒（C56），降到 3.0
     open_max_delay_en_s: float = Field(default=3.0, gt=0, le=20)
+    # 短问题之后候选人说长了（“Ready?” 之后直接开始自我介绍），说到这么多字（中文按字、
+    # 英文按词）就改用开放回答的参数，免得句间停顿 0.6 秒就被切开（C56）
+    long_answer_units: int = Field(default=8, gt=0)
+    long_answer_units_en: int = Field(default=5, gt=0)
+    # 转写停在 and / because / 然后 这类没说完的词上时，“没说完”最多等这么久（C56）
+    dangling_max_delay_s: float = Field(default=5.0, gt=0, le=20)
     think_timeout_s: float = Field(default=20.0, gt=0)  # 说“我想一下”后最多等多久再询问
     # 打断（PR-31）：面试官说话时候选人开口就停下。至少说这么久、识别出这么多词（中文按字）才算，
     # 单独一个“嗯”不打断；外放时如果回声误触发，可以先关掉
     interruption_enabled: bool = True
     interruption_min_duration_s: float = Field(default=0.6, gt=0, le=5)
     interruption_min_words: int = Field(default=2, ge=0, le=10)
+    # 面试官说话时候选人连续说了这么久，不等识别出词就打断（识别的中间结果晚 1–2 秒，C56）；
+    # 应答词连同静音一般 1 秒左右，到不了。0 关闭
+    interruption_long_speech_s: float = Field(default=1.5, ge=0, le=10)
     # 抢话判定（PR-33）：面试官开口后这么久内候选人开口并打断，算面试官抢了话
     overlap_window_s: float = Field(default=2.0, gt=0, le=10)
     detector_enabled: bool = True  # 轮次检测模型（约 400 MB，make download-models）
@@ -97,13 +106,14 @@ class TurnSettings(BaseSettings):
         return self
 
     def for_language(self, language: str) -> TurnSettings:
-        """英文面试换成英文的开放回答停顿参数，其余不变。"""
+        """英文面试换成英文的开放回答停顿参数和长回答门槛，其余不变。"""
         if language != "en":
             return self
         return self.model_copy(
             update={
                 "open_min_delay_s": self.open_min_delay_en_s,
                 "open_max_delay_s": self.open_max_delay_en_s,
+                "long_answer_units": self.long_answer_units_en,
             }
         )
 

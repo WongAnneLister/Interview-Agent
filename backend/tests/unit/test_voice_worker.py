@@ -214,6 +214,7 @@ def test_turn_handling_enables_interruptions_with_thresholds() -> None:
         "min_duration": 0.6,
         "min_words": 2,
         "resume_false_interruption": True,
+        "mode": "vad",  # 不让 dev 模式自动启用 LiveKit Cloud 的打断检测
     }
     settings.turn.interruption_enabled = False
     assert turn_handling(settings).get("interruption", {}).get("enabled") is False
@@ -251,6 +252,41 @@ def test_turn_taker_switches_endpointing_only_on_change() -> None:
         ("short", "check_in"),
         ("open", "follow_up"),
     ]
+
+
+def test_turn_taker_adjusts_while_the_candidate_speaks_and_resets_after() -> None:
+    applied: list[Endpointing] = []
+    taker = TurnTaker(TurnSettings.model_validate({}).for_language("en"), applied.append)
+    taker.update(turn_state("opening", Phase.OPENING))  # “Are you ready?”
+    with capture_logs() as logs:
+        taker.heard("Yes")
+        taker.heard("Yes, I'm ready. I'm Chen Yu")  # 直接开始自我介绍
+        taker.heard("Yes, I'm ready. I'm Chen Yu, a backend")  # 已经是开放回答的参数
+        taker.reset()
+    assert applied == [Endpointing(0.6, 2.0), Endpointing(2.0, 3.0), Endpointing(0.6, 2.0)]
+    entries = [e for e in logs if e["event"] == "turn_policy_adjusted"]
+    assert [(e["min_delay"], e["max_delay"]) for e in entries] == [(2.0, 3.0)]
+    assert all("transcript" not in e for e in logs)  # 不记原话
+
+
+async def test_agent_adjusts_turn_policy_from_finals_and_interims() -> None:
+    agent, driver, _ = make_agent(Language.EN)
+    heard: list[str] = []
+    turns = MagicMock(heard=heard.append)
+    agent._turns = turns  # pyright: ignore[reportPrivateUsage]
+    for text, final in [
+        ("I built the", False),
+        ("I built the sync service.", True),
+        ("And", False),
+    ]:
+        agent._on_transcript(MagicMock(transcript=text, is_final=final))  # pyright: ignore[reportPrivateUsage]
+    assert heard == ["I built the", "I built the sync service.", "I built the sync service. And"]
+    agent._on_user_state(speaking(1.0))  # pyright: ignore[reportPrivateUsage]
+    await agent.on_user_turn_completed(llm.ChatContext.empty(), message("I built it."))
+    turns.reset.assert_called_once()
+    agent._on_transcript(MagicMock(transcript="Next", is_final=False))  # pyright: ignore[reportPrivateUsage]
+    assert heard[-1] == "Next"  # 新的一轮从头算
+    driver.user_turn.assert_called_once()
 
 
 def test_done_phrase_commits_the_turn_once() -> None:

@@ -11,8 +11,10 @@
   on_session_end 钩子（会话关闭后、进程退出前，有 session_end_timeout）等报告写完。
   候选人中途离开：driver 被取消时 checkpoint() 存档，面试保持 in_progress（续面见 PR-39）。
 - 打断（PR-31）：面试官说话时候选人开口会打断它（开场声明除外），至少说 0.6 秒、
-  识别出 2 个词（中文按字）才算，单独一个“嗯”不触发；没成句的插话约 2 秒后面试官接着说
-  （LiveKit 的 resume_false_interruption）。面试官说话时候选人只说了应答词（词表
+  识别出 2 个词（中文按字）才算，单独一个“嗯”不触发；连续说满 1.5 秒不等识别也打断
+  （voice/barge_in.py，C56）。没成句的插话约 2 秒后面试官接着说（LiveKit 的
+  resume_false_interruption）。打断模式固定为 VAD：不让框架在 dev 模式下自动启用
+  LiveKit Cloud 的打断检测（会把候选人音频发出去，同 C34）。面试官说话时候选人只说了应答词（词表
   turn_keywords.yaml 的 backchannel），这一轮不交给编排器。被打断的那段话只记录实际播出的文字
   （SpeechHandle.chat_items），截断在 driver 里做。TURN_INTERRUPTION_ENABLED=false 可关闭。
 - 前端事件（PR-32，协议见 voice/events.py）：状态、阶段、当前题目、结束经 EventChannel 按顺序发给
@@ -86,6 +88,7 @@ from interview.domain.state_machine import InterviewState, Phase
 from interview.domain.turn_intents import (
     TurnKeywords,
     clean_english_transcript,
+    default_keywords,
     ends_with_done,
     is_backchannel,
     load_keywords,
@@ -95,6 +98,7 @@ from interview.observability.tracing import init_tracing
 from interview.providers.observed import CallContext, first_latency_listener
 from interview.providers.registry import ProviderRegistry
 from interview.storage.s3 import S3ObjectStore
+from interview.voice.barge_in import LongSpeechBargeIn
 from interview.voice.driver import Playout, SentenceSink, SessionClock, Speaker, VoiceDriver
 from interview.voice.events import (
     COMMAND_METHOD,
@@ -109,7 +113,13 @@ from interview.voice.session import DispatchMetadata, candidate_identity
 from interview.voice.stt_plugin import ProviderSTT
 from interview.voice.tts_plugin import ProviderTTS
 from interview.voice.turn_metrics import TurnRecorder, TurnSample, observe
-from interview.voice.turn_policy import Endpointing, classify, endpointing_for
+from interview.voice.turn_policy import (
+    Endpointing,
+    TurnKind,
+    adjust_for_transcript,
+    classify,
+    endpointing_for,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -274,20 +284,50 @@ StateCallback = Callable[[InterviewState | None], None]
 
 
 class TurnTaker:
-    """按编排器状态切换“停顿多久算说完”（PR-30）：参数变了才下发，并记日志便于调参。"""
+    """按编排器状态切换“停顿多久算说完”（PR-30），候选人说的过程中再按听到的话调整（C56）。
 
-    def __init__(self, settings: TurnSettings, apply: Callable[[Endpointing], None]) -> None:
+    参数变了才下发，并记日志便于调参（不记原话）。
+    """
+
+    def __init__(
+        self,
+        settings: TurnSettings,
+        apply: Callable[[Endpointing], None],
+        keywords: TurnKeywords | None = None,
+    ) -> None:
         self._settings = settings
         self._apply = apply
+        self._keywords = keywords or default_keywords()
+        self._kind: TurnKind = "open"
         self._current = endpointing_for("open", settings)  # 会话按开放回答的参数启动
 
-    def update(self, state: InterviewState | None) -> None:
-        kind = classify(state)
-        endpointing = endpointing_for(kind, self._settings)
+    def _set(self, endpointing: Endpointing) -> bool:
         if endpointing == self._current:
-            return
+            return False
         self._current = endpointing
         self._apply(endpointing)
+        return True
+
+    def heard(self, transcript: str) -> None:
+        """候选人这一轮到目前为止的转写（含中间结果）。"""
+        endpointing = adjust_for_transcript(self._kind, transcript, self._settings, self._keywords)
+        if self._set(endpointing):
+            log.info(
+                "turn_policy_adjusted",
+                kind=self._kind,
+                min_delay=endpointing.min_delay,
+                max_delay=endpointing.max_delay,
+            )
+
+    def reset(self) -> None:
+        """这一轮提交了：回到按面试官上一句定的参数。"""
+        self._set(endpointing_for(self._kind, self._settings))
+
+    def update(self, state: InterviewState | None) -> None:
+        kind = self._kind = classify(state)
+        endpointing = endpointing_for(kind, self._settings)
+        if not self._set(endpointing):
+            return
         directive = state.last_directive if state is not None else None
         log.info(
             "turn_policy_applied",
@@ -334,6 +374,9 @@ class InterviewAgent(Agent):
         self._stopped_at: float | None = None  # 候选人最近一次停下说话的墙钟时间，用来量延迟
         self._agent_speaking = False
         self._overlapped = False  # 候选人这一轮是在面试官说话时开口的
+        self._turns: TurnTaker | None = None
+        self._barge_in: LongSpeechBargeIn | None = None
+        self._finals: list[str] = []  # 这一轮已经定下来的识别结果，按句
 
     async def on_enter(self) -> None:
         session: AgentSession[None] = self.session  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
@@ -354,7 +397,12 @@ class InterviewAgent(Agent):
                 }
             )
 
-        turns = TurnTaker(self._turn, apply)
+        turns = self._turns = TurnTaker(self._turn, apply, self._keywords)
+        self._barge_in = LongSpeechBargeIn(
+            self._turn.interruption_long_speech_s,
+            session.options.interruption,
+            lambda: self._agent_speaking,
+        )
         events = self._events
 
         def on_state(state: InterviewState | None) -> None:
@@ -404,8 +452,18 @@ class InterviewAgent(Agent):
             self._overlapped = self._agent_speaking
         if event.old_state == "speaking" and event.new_state == "listening":
             self._stopped_at = event.created_at
+        if self._barge_in is not None:
+            if event.new_state == "speaking":
+                self._barge_in.user_started()
+            elif event.old_state == "speaking":
+                self._barge_in.user_stopped()
 
     def _on_transcript(self, event: UserInputTranscribedEvent) -> None:
+        if event.is_final:
+            self._finals.append(event.transcript)
+        if self._turns is not None:
+            heard = self._finals if event.is_final else [*self._finals, event.transcript]
+            self._turns.heard(" ".join(heard))
         # 候选人说“我说完了 / that's all”：不再等停顿判定，立即结束本轮（PR-30）
         if self._done_requested or self._session is None:
             return
@@ -433,6 +491,9 @@ class InterviewAgent(Agent):
         """候选人断线（PR-39）：打断面试官正在说的话，静默暂停。"""
         self._speech_started_ms = None  # 没说完的这一轮作废，定时检查不再等它
         self._overlapped = False
+        self._end_turn()
+        if self._barge_in is not None:
+            self._barge_in.user_stopped()
         if self._session is not None:
             self._session.interrupt(force=True)
         if self._driver is not None:
@@ -447,6 +508,11 @@ class InterviewAgent(Agent):
         """断线超过等待时限：结束面试，用已有内容生成报告。"""
         if self._driver is not None:
             self._driver.abandon()
+
+    def _end_turn(self) -> None:
+        self._finals = []
+        if self._turns is not None:
+            self._turns.reset()
 
     def user_in_turn(self) -> bool:
         """候选人开口了、这一轮还没提交（中途停顿也算在内）。"""
@@ -479,6 +545,7 @@ class InterviewAgent(Agent):
         started, self._speech_started_ms = self._speech_started_ms, None
         overlapped, self._overlapped = self._overlapped, False
         self._done_requested = False
+        self._end_turn()
         if self._language == Language.EN:
             # 去掉中文语气字、日文假名（C55）；整句只有语气字时不算一轮回答
             text = clean_english_transcript(text)
@@ -534,6 +601,9 @@ def turn_handling(settings: Settings, language: str = "zh") -> TurnHandlingOptio
             "min_duration": turn.interruption_min_duration_s,
             "min_words": turn.interruption_min_words,
             "resume_false_interruption": True,
+            # 固定按声音判断：不写时 dev 模式会自动启用 LiveKit Cloud 的打断检测，
+            # 候选人音频会出本机（同 C34）
+            "mode": "vad",
         },
     )
     if turn.detector_enabled:
