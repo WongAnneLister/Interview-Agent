@@ -62,6 +62,26 @@ _ASK_NOW: Mapping[Language, str] = {
 # 这些指令说完不需要候选人回答
 _NO_QUESTION_KINDS = frozenset({"closing", "pause"})
 _QUESTION_END = re.compile(r"[?？][\s”’」』）)]*$")
+# 模型偶尔漏掉问号（“Can you introduce yourself”），代码当成没提问又补问一遍（C58）
+_EN_QUESTION_START = re.compile(
+    r"^(?:can|could|would|will|do|does|did|is|are|have|has|what|how|why|when|where|which|who)\b",
+    re.IGNORECASE,
+)
+_ENDS_SENTENCE = re.compile(r"[.!?。！？…][\s\"”’)）]*$")
+_NOT_WORD = re.compile(r"[\W_]+")
+
+
+def _same_words(text: str) -> str:
+    """比较重复用：去掉标点空格、忽略大小写（“Mm-hmm.” 和 “mm hmm” 算同一句）。"""
+    return _NOT_WORD.sub("", text).casefold()
+
+
+def close_question(sentence: str) -> str:
+    """英文句子没有结尾标点、又以疑问词开头时补上问号。"""
+    if _ENDS_SENTENCE.search(sentence) or not _EN_QUESTION_START.match(sentence):
+        return sentence
+    return sentence + "?"
+
 
 _PHASE_LABELS: Mapping[Phase, str] = {
     Phase.OPENING: "开场",
@@ -399,8 +419,11 @@ class Utterance:
         language: Language,
         fallback: str | None = None,
         must_ask: bool = False,
+        already_said: str = "",
     ) -> None:
         self._llm = llm
+        # 这一轮已经说出的话（编排器先说的过渡语）；模型再说一遍就不播（C58）
+        self._said = {_same_words(already_said)} - {""}
         self._must_ask = must_ask
         self._language = language
         self._messages = list(messages)
@@ -485,6 +508,8 @@ class Utterance:
                                 break
                             self._wrong_language("dropped")
                             continue
+                        if self._repeated(sentence):
+                            continue
                         self._keep(sentence, started)
                         yield sentence
                 if not retry:
@@ -536,6 +561,8 @@ class Utterance:
             async for sentence in found:
                 if self._english and is_mostly_chinese(sentence):
                     continue
+                if self._repeated(sentence):
+                    continue
                 self._keep(sentence, started)
                 yield sentence
                 if ends_with_question(sentence):
@@ -554,7 +581,16 @@ class Utterance:
                     yield cleaned
         for sentence in splitter.flush():
             if cleaned := clean_output(sentence):
-                yield cleaned
+                yield close_question(cleaned) if self._english else cleaned
+
+    def _repeated(self, sentence: str) -> bool:
+        """同一轮里一字不差（忽略标点大小写）又说一遍的句子不播：补问时模型常把前面的话重复一遍。"""
+        key = _same_words(sentence)
+        if key and key in self._said:
+            log.info("interviewer_repeat_dropped", kind=self._kind)
+            return True
+        self._said.add(key)
+        return False
 
     def _keep(self, sentence: str, started: float) -> None:
         self._parts.append(sentence)
@@ -616,4 +652,5 @@ def speak(llm: LLMProvider, data: InterviewerInput, *, interview_id: uuid.UUID) 
         fallback=english_fallback(data.directive) if data.language == Language.EN else None,
         # 提问由代码补题目原文（appended_question），不用再让模型补问
         must_ask=needs_question(data.directive) and appended_kind(data.directive) != "ask",
+        already_said=data.transition_spoken,
     )

@@ -29,6 +29,7 @@ from interview.domain.interviewer import (
     _task_text,
     appended_question,
     clean_output,
+    close_question,
     ends_with_question,
     english_fallback,
     is_mostly_chinese,
@@ -542,6 +543,48 @@ async def test_line_without_a_question_gets_one_more_ask() -> None:
     assert sentences == ["我们换个角度。", "你遇到过最难查的问题是什么？"]
     assert len(llm.calls) == 2
     assert llm.calls[1]["messages"][-2] == {"role": "assistant", "content": "我们换个角度。"}
+
+
+async def test_asking_again_drops_what_was_already_said() -> None:
+    # C58：补问时模型把前面的话重复一遍（“Please go ahead. Please go ahead. How did…”）
+    def reply(messages: Sequence[ChatMessage]) -> str:
+        if "did not ask a question" in messages[-1]["content"]:
+            return "Please go ahead. How did you handle failed messages?"
+        return "Please go ahead."
+
+    llm = FakeLLM(reply=reply)
+    follow = directive("follow_up", Phase.TECHNICAL, question_text="Q", focus="retries")
+    data = make_input(follow, language=Language.EN, transition_spoken="I see.")
+    with capture_logs() as logs:
+        sentences = [s async for s in speak(llm, data, interview_id=INTERVIEW_ID)]
+    assert sentences == ["Please go ahead.", "How did you handle failed messages?"]
+    assert [e["event"] for e in logs].count("interviewer_repeat_dropped") == 1
+
+
+async def test_reply_starting_with_the_transition_drops_it() -> None:
+    # C58：先播了过渡语 “Mm-hmm.”，正文开头又说 “Mm-hmm.”
+    llm = FakeLLM(reply="Mm-hmm. How did you keep it reliable?")
+    follow = directive("follow_up", Phase.TECHNICAL, question_text="Q", focus="reliability")
+    data = make_input(follow, language=Language.EN, transition_spoken="Mm-hmm.")
+    sentences = [s async for s in speak(llm, data, interview_id=INTERVIEW_ID)]
+    assert sentences == ["How did you keep it reliable?"]
+
+
+async def test_question_missing_its_mark_is_not_asked_again() -> None:
+    # C58：“Can you introduce yourself” 漏了问号，代码当成没提问，又补问 “Could you please…”
+    llm = FakeLLM(reply="Let's begin. Can you introduce yourself")
+    prompt = directive("stage_prompt", Phase.SELF_INTRO)
+    data = make_input(prompt, language=Language.EN)
+    sentences = [s async for s in speak(llm, data, interview_id=INTERVIEW_ID)]
+    assert sentences == ["Let's begin.", "Can you introduce yourself?"]
+    assert len(llm.calls) == 1
+
+
+def test_close_question_only_adds_a_mark_to_unpunctuated_questions() -> None:
+    assert close_question("Could you say more") == "Could you say more?"
+    assert close_question("Can you introduce yourself.") == "Can you introduce yourself."
+    assert close_question("Tell me more") == "Tell me more"
+    assert close_question("Howard was there") == "Howard was there"
 
 
 async def test_closing_and_ask_are_not_asked_again() -> None:
