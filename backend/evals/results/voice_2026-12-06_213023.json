@@ -1,0 +1,40 @@
+[
+  {
+    "fixture": "en_backend",
+    "persona": "non_native",
+    "interview_id": "1e931a8b-7d63-4bef-80ca-cfa61c18d0b4",
+    "ended": false,
+    "report_ready": false,
+    "answers": 7,
+    "duration_s": 292.1764174590353,
+    "e2e_ms": [
+      2015,
+      4602,
+      2015,
+      3021,
+      2026,
+      4277,
+      2029
+    ],
+    "overlaps": 0,
+    "barge_ins": 0,
+    "checks": [
+      {
+        "behavior": "pause",
+        "passed": true,
+        "detail": "3 秒内面试官没有开口"
+      },
+      {
+        "behavior": "think",
+        "passed": true,
+        "detail": "10 秒内面试官没有开口"
+      },
+      {
+        "behavior": "backchannel",
+        "passed": false,
+        "detail": "面试官在 0.0 秒后停下（误打断）"
+      }
+    ],
+    "error": "ProviderUnavailable: deepseek/deepseek-flash: 连接失败或中断"
+  }
+]
