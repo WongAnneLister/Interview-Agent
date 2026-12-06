@@ -1,0 +1,45 @@
+[
+  {
+    "fixture": "en_backend",
+    "persona": "non_native",
+    "interview_id": "cb021d3f-a0e2-4bae-b1e2-51a549f4f888",
+    "ended": false,
+    "report_ready": false,
+    "answers": 6,
+    "duration_s": 369.32093708286993,
+    "e2e_ms": [
+      2034,
+      2021,
+      2146,
+      2891,
+      2025,
+      2021,
+      2017
+    ],
+    "overlaps": 1,
+    "barge_ins": 3,
+    "checks": [
+      {
+        "behavior": "pause",
+        "passed": false,
+        "detail": "面试官在第 2.1 秒开口"
+      },
+      {
+        "behavior": "think",
+        "passed": true,
+        "detail": "10 秒内面试官没有开口"
+      },
+      {
+        "behavior": "backchannel",
+        "passed": false,
+        "detail": "面试官在 0.8 秒后停下（误打断）"
+      },
+      {
+        "behavior": "barge_in",
+        "passed": false,
+        "detail": "1.5 秒后才停下"
+      }
+    ],
+    "error": "第 6 次回答后面试官 120 秒没有交回话轮（最近的状态：speaking(-9.3s) → thinking(-8.5s) → speaking(-7.9s) → thinking(-5.4s) → listening(-3.3s) → thinking(+0.0s)）"
+  }
+]
