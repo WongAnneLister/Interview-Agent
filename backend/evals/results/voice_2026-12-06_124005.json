@@ -1,0 +1,36 @@
+[
+  {
+    "fixture": "en_backend",
+    "persona": "non_native",
+    "interview_id": "3c1cbb65-618a-4fac-8e63-493d21c85eec",
+    "ended": true,
+    "report_ready": true,
+    "answers": 8,
+    "duration_s": 323.66866099997424,
+    "e2e_ms": [
+      2415,
+      2406,
+      2478,
+      2523,
+      2516,
+      2685,
+      2635,
+      2459
+    ],
+    "overlaps": 0,
+    "barge_ins": 1,
+    "checks": [
+      {
+        "behavior": "pause",
+        "passed": true,
+        "detail": "3 秒内面试官没有开口"
+      },
+      {
+        "behavior": "think",
+        "passed": true,
+        "detail": "10 秒内面试官没有开口"
+      }
+    ],
+    "error": null
+  }
+]

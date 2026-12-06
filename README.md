@@ -291,7 +291,7 @@ make web-dev   # 前端，在计划页点“开始语音面试”
 - 面试历史与删除（PR-36）：首页列出全部面试（最新在前，可加载更多），显示岗位、时间、类型、语言、状态和总分；删除前二次确认，删除会清掉这场面试的对话、评估、报告、指标、计划和录音文件（用量记录保留）。`GET /api/interviews`、`DELETE /api/interviews/{id}`；删文件失败时用 `make recordings-cleanup args=--orphans` 补删。
 - 断线重连与续面（PR-39）：候选人断开（断网、关页面、刷新、点离开）时面试静默暂停、计时冻结；`LIVEKIT_RECONNECT_GRACE_S`（默认 60 秒）内回来，面试官说“我们继续”并复述当前题；超时按提前结束处理并生成报告。前端非主动断开后按 1、2、4、8 秒退避自动重新入房并显示剩余秒数，面试已结束时跳到报告页。重新入房时房间里没有面试官会自动补派发（C29）。手动验证：面试中关掉 Wi-Fi 20 秒再打开，应接着当前题继续；关掉 70 秒，应结束并生成报告。
 - 停止 worker：按一次 Ctrl+C 后不再接新面试，等进行中的面试结束再退出（最长 `LIVEKIT_DRAIN_TIMEOUT_S` 秒）；再按一次强制退出。
-- 轮次策略（PR-30）：面试官问确认类短问题时停顿 0.6 秒就算说完，开放回答 1.2 秒（轮次检测认为没说完时最多等 3 秒），都在 `.env` 的 `TURN_*` 里调。面试官说话时可以直接打断（PR-31，至少说 0.6 秒、2 个字或词才算，“嗯”“对”这类应答词不打断，`TURN_INTERRUPTION_*`）。说“我想一下”面试官会安静等待（`TURN_THINK_TIMEOUT_S`），说“我说完了 / 就这些”立即接话；词表在 `backend/config/turn_keywords.yaml`。轮次检测用本机的小模型（随依赖安装，不用下载，音频不出本机，见 challenges C34）。worker 日志里的 `turn_policy_applied`、`voice_turn_committed`、`voice_reply_started` 用来调参。
+- 轮次策略（PR-30）：面试官问确认类短问题时停顿 0.6 秒就算说完，开放回答 1.2 秒（轮次检测认为没说完时最多等 3 秒），都在 `.env` 的 `TURN_*` 里调。面试官说话时可以直接打断（PR-31，至少说 0.6 秒、2 个字或词才算，“嗯”“对”这类应答词不打断；连续说满 1.5 秒不等识别也打断，`TURN_INTERRUPTION_*`）。短问题之后说长了自动按开放回答等；话停在 and / because / 然后 这类词上时，“没说完”最多等 5 秒（C56）。说“我想一下”面试官会安静等待（`TURN_THINK_TIMEOUT_S`），说“我说完了 / 就这些”立即接话；词表在 `backend/config/turn_keywords.yaml`。轮次检测用本机的小模型（随依赖安装，不用下载，音频不出本机，见 challenges C34）。worker 日志里的 `turn_policy_applied`、`turn_policy_adjusted`、`voice_long_speech_barge_in`、`voice_turn_committed`、`voice_reply_started` 用来调参。
 
 ## 厂商实测
 
