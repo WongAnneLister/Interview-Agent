@@ -367,6 +367,40 @@ async def test_interrupted_reply_stops_and_keeps_only_what_was_spoken() -> None:
     assert [c[0] for c in orchestrator.calls] == ["command", "turn", "turn"]
 
 
+async def test_reply_cut_by_a_backchannel_is_said_again() -> None:
+    # 只是 “Uh-huh” 把面试官打断了：不交给编排器，面试官换个说法重说，不停在半句（C56）
+    orchestrator = CuttingOrchestrator()
+    orchestrator.state = object()  # type: ignore[assignment]
+    driver, speaker, _ = make(orchestrator, tick_s=0.01)
+    orchestrator.speaker = speaker
+    driver.user_turn("我做过支付系统。", 0, 100)
+    driver.backchannel_ignored()
+    driver.backchannel_ignored()  # 同一次打断只重说一次
+    driver.user_turn("好，我说一下", 200, 300)
+    assert await driver.run() is True
+    assert [c[:2] for c in orchestrator.calls if c[0] != "tick"] == [
+        ("command", "repeat"),  # 续面
+        ("turn", "我做过支付系统。"),
+        ("command", "repeat"),
+        ("turn", "好，我说一下"),
+    ]
+
+
+async def test_backchannel_without_a_cut_changes_nothing() -> None:
+    orchestrator = FakeOrchestrator(replies=[[*speech("请继续。")], [EndedEvent()]])
+    orchestrator.state = object()  # type: ignore[assignment]
+    driver, _, _ = make(orchestrator, tick_s=5)
+    driver.user_turn("我做过支付系统。", 0, 100)
+    driver.backchannel_ignored()  # 面试官没被打断：应答词照常忽略
+    driver.user_turn("好的", 200, 300)
+    assert await driver.run() is True
+    assert [c[:2] for c in orchestrator.calls] == [
+        ("command", "repeat"),  # 续面
+        ("turn", "我做过支付系统。"),
+        ("turn", "好的"),
+    ]
+
+
 async def test_interrupting_the_transition_cancels_the_queued_reply() -> None:
     orchestrator, speaker = await run_cut(cut_transition=True)
     # 正文还没开始就被打断：不再开新的一段

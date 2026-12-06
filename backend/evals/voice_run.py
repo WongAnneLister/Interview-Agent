@@ -113,6 +113,14 @@ def quiet_split(pcm: bytes, frame_bytes: int = FRAME_BYTES) -> int:
     return (low + int(np.argmin(energy[low:high]))) * frame_bytes
 
 
+def recent_states(states: list[StateChange], count: int = 6) -> str:
+    """最后几次状态变化，时间相对最后一次：卡住时看是停在“在想”还是“在说”。"""
+    if not states:
+        return "无"
+    last = states[-1].at
+    return " → ".join(f"{c.value}({c.at - last:+.1f}s)" for c in states[-count:])
+
+
 async def wait_interviewer_turn(candidate: VoiceCandidate, timeout_s: float) -> bool:
     """等面试官说完一段并把话轮交回：先进入 speaking，再回到 listening / waiting 并稳定 SETTLE_S。
 
@@ -239,6 +247,7 @@ async def drive(
             if not candidate.ended.is_set():
                 result.error = (
                     f"第 {result.answers} 次回答后面试官 {REPLY_TIMEOUT_S:.0f} 秒没有交回话轮"
+                    f"（最近的状态：{recent_states(candidate.states)}）"
                 )
             return
         if result.answers >= MAX_ANSWERS:

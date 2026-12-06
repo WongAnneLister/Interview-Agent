@@ -551,6 +551,7 @@ class InterviewAgent(Agent):
             text = clean_english_transcript(text)
             if not text and self._driver is not None:
                 log.info("voice_filler_ignored")
+                self._driver.backchannel_ignored()
                 return
         text = self._apply_pending_corrections(text)
         if not text or self._driver is None:
@@ -558,6 +559,7 @@ class InterviewAgent(Agent):
         if overlapped and is_backchannel(text, self._keywords):
             # 面试官说话时的“嗯”“对”：不是回答，不交给编排器（只记动作，不记原话）
             log.info("voice_backchannel_ignored")
+            self._driver.backchannel_ignored()
             return
         end_ms = self._clock.now_ms()
         if self._recorder is not None:

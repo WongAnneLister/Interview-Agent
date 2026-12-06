@@ -180,7 +180,8 @@ def test_not_clarify_requests(text: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "text", ["嗯", "嗯嗯，对对。", "好的", "Uh-huh.", "yeah, right", "OK", "Mm-hmm, got it."]
+    "text",
+    ["嗯", "嗯嗯，对对。", "好的", "啊哈。", "Uh-huh.", "yeah, right", "OK", "Mm-hmm, got it."],
 )
 def test_backchannels(text: str) -> None:
     assert is_backchannel(text)
@@ -198,6 +199,9 @@ def test_not_backchannels(text: str) -> None:
     [
         ("嗯ん うん。", ""),
         ("啊？", ""),
+        ("啊哈.", ""),  # “Uh-huh.” 的识别结果（C56）
+        ("嗯嗯，OK", "OK"),
+        ("我们用哈希分片", "我们用哈希分片"),  # 词里的“哈”不动
         ("嗯，hi，I'm Wang. I have four years。", "hi, I'm Wang. I have four years."),
         ("嗯 Actually that is a silent error", "Actually that is a silent error"),
         ("That is a.  诶，30 people team", "That is a. 30 people team"),

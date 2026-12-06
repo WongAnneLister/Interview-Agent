@@ -82,6 +82,15 @@ def test_cap_answer_cuts_at_a_sentence_end() -> None:
     assert cap_answer("short answer.", 100) == "short answer."
 
 
+def test_recent_states_are_relative_to_the_last_change() -> None:
+    from evals.voice_candidate import StateChange
+    from evals.voice_run import recent_states
+
+    states = [StateChange(10.0, "thinking"), StateChange(12.5, "speaking")]
+    assert recent_states(states) == "thinking(-2.5s) → speaking(+0.0s)"
+    assert recent_states([]) == "无"
+
+
 class FakeInterviewer:
     """按脚本切换状态：[(几秒后, 状态), ...]。"""
 

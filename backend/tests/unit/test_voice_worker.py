@@ -226,6 +226,7 @@ async def test_backchannel_while_interviewer_speaks_is_not_a_turn() -> None:
     agent._on_user_state(speaking(101.0))  # pyright: ignore[reportPrivateUsage]
     await agent.on_user_turn_completed(llm.ChatContext.empty(), message("嗯嗯，对。"))
     driver.user_turn.assert_not_called()
+    driver.backchannel_ignored.assert_called_once()  # 面试官被它打断过的话由 driver 重说
     # 面试官没在说话时，同样的话照常交给编排器（可能是在回答“准备好了吗”）
     agent._on_agent_state(MagicMock(new_state="listening", created_at=102.0))  # pyright: ignore[reportPrivateUsage]
     agent._on_user_state(speaking(103.0))  # pyright: ignore[reportPrivateUsage]

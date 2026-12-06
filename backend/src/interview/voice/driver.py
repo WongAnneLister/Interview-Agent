@@ -13,7 +13,8 @@
 - 结束：收到 EndedEvent 等最后一段播完，run() 返回 True；无论怎么退出都 checkpoint() + aclose()。
 - 打断（PR-31）：一段回答（过渡语 + 正文）里任何一段播放被候选人打断，就打断后面排队的、
   不再推新句子；处理下一件事之前，把实际播出的文字交给编排器截断这一轮面试官发言。
-  开场声明不可打断。
+  开场声明不可打断。打断它的只是应答词（语音层不交给编排器，调 backchannel_ignored()）、
+  之后候选人也没再说别的时，面试官换个说法把被打断的话重说一遍，不然会停在半句（C56）。
 - 前端（PR-32）：控制命令（暂停、继续、重复、跳过、结束）和候选人的回答进同一个收件箱，按顺序处理。
   编排器的阶段事件和面试官一轮说完（InterviewerDone，带 turn_id）经 on_event 转出
   （开始和续面时先补发一次当前快照）；on_interrupted 在一段回答被打断时调用（PR-33 指标）；
@@ -160,6 +161,11 @@ class _Correction:
 
 
 @dataclass(frozen=True, slots=True)
+class _Backchannel:
+    """候选人这一轮只是应答词，语音层没交给编排器。"""
+
+
+@dataclass(frozen=True, slots=True)
 class _Away:
     """候选人断线：静默暂停（PR-39）。"""
 
@@ -197,20 +203,25 @@ class VoiceDriver:
         # 会在他开口回答时插进来、被打断，回答也被切成两段（PR-38 语音评测实测）
         self._user_in_turn = user_in_turn
         self._busy_round = 0  # 第几次交给编排器；旧回应播完时不清掉新一轮的“处理中”
-        self._inbox: asyncio.Queue[_UserTurn | _Command | _Correction | _Away | _Abandon] = (
-            asyncio.Queue()
-        )
+        self._inbox: asyncio.Queue[
+            _UserTurn | _Command | _Correction | _Backchannel | _Away | _Abandon
+        ] = asyncio.Queue()
         self._sink: SentenceSink | None = None
         self._last: Playout | None = None
         self._reply: list[Playout] = []  # 当前这段回答的各段播放（过渡语、正文）
         self._new_reply = True
         self._cut = False  # 当前这段回答被打断了
+        self._cut_unanswered = False  # 上一段回答被打断后，候选人还没说过算数的话
 
     def user_turn(self, text: str, start_ms: int, end_ms: int) -> None:
         self._inbox.put_nowait(_UserTurn(text, start_ms, max(start_ms, end_ms)))
 
     def command(self, name: CommandName) -> None:
         self._inbox.put_nowait(_Command(name))
+
+    def backchannel_ignored(self) -> None:
+        """候选人这一轮只是应答词（或英文面试里只有语气字），没交给编排器。"""
+        self._inbox.put_nowait(_Backchannel())
 
     def candidate_away(self) -> None:
         """候选人断线：暂停计时、存档，面试官不说话（PR-39）。回来时调用 command("resume")。"""
@@ -269,6 +280,12 @@ class VoiceDriver:
                     log.info("voice_turn_corrected", applied=corrected)
                     continue
                 await self._settle_cut()
+                if isinstance(item, _Backchannel):
+                    if not self._cut_unanswered:
+                        continue
+                    log.info("voice_cut_by_backchannel_repeat")
+                    item = _Command("repeat")
+                self._cut_unanswered = False
                 self._set_busy()
                 if isinstance(item, _Command):
                     events = orchestrator.on_command(item.name, self._clock.now_ms())
@@ -378,6 +395,7 @@ class VoiceDriver:
         separator = " " if self._language == Language.EN else ""
         spoken = separator.join(text for p in reply if (text := p.spoken.strip()))
         await self._orchestrator.truncate_interviewer_turn(spoken)
+        self._cut_unanswered = True
 
     def _close_sink(self) -> None:
         if self._sink is not None:

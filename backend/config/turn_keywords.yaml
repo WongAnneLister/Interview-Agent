@@ -62,6 +62,9 @@ backchannel:
     - 哦
     - 噢
     - 啊
+    - 啊哈
+    - 嗯哈
+    - 哈
     - 对
     - 对对
     - 是
@@ -73,6 +76,7 @@ backchannel:
     - 了解
   en:
     - "uh-huh"
+    - "aha"  # “Uh-huh” 的识别结果（C56 复测）
     - "uh huh"
     - "mm-hmm"
     - "mhm"
