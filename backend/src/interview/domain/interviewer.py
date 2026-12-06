@@ -222,6 +222,12 @@ def last_question(history: Sequence[HistoryTurn]) -> str | None:
     return None
 
 
+def last_sentence_heard(full: str, spoken: str) -> bool:
+    """被打断的一段话里，最后一句（通常是问题）有没有完整播出来（C60）。"""
+    sentences = [s for s in _split_sentences(full) if _same_words(s)]
+    return not sentences or _same_words(sentences[-1]) in _same_words(spoken)
+
+
 def _split_sentences(text: str) -> list[str]:
     splitter = SentenceSplitter()
     return [*splitter.feed(text), *splitter.flush()]

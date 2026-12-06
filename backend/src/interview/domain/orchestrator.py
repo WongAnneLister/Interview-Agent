@@ -18,7 +18,7 @@ from interview.db.models import InterviewStatus, InterviewStyle, Language, TurnR
 from interview.domain.asr_context import build_asr_context
 from interview.domain.evaluator import EvaluationInput, TranscriptTurn
 from interview.domain.history import TurnRecord, build_history
-from interview.domain.interviewer import TransitionPicker, is_substantive
+from interview.domain.interviewer import TransitionPicker, is_substantive, last_sentence_heard
 from interview.domain.orchestrator_eval import TurnBackground
 from interview.domain.orchestrator_events import (
     DEFAULT_CONFIG,
@@ -105,6 +105,11 @@ class InterviewOrchestrator:
         self._picker = TransitionPicker(self._language, self._style)
         self._turns: list[TurnRecord] = []
         self._last_interviewer_turn: uuid.UUID | None = None  # 被打断时截断它（PR-31）
+        # C60：面试官换新题的那段话（turn_id, 换题前的题目）；题目没播出来就被打断时记进 _unasked，
+        # 候选人下一轮记在换题前的题目下、不按新题评估，面试官再把新题问一遍
+        self._prior_question_id: str | None = None
+        self._opened: tuple[uuid.UUID, str | None] | None = None
+        self._unasked: tuple[str | None] | None = None
         self._question_turns: dict[str, list[TranscriptTurn]] = {}
         # 最近几轮候选人发言（turn_id, 在 _turns 里的下标）：晚到的识别结果按它更正（C55）
         self._recent_candidate: list[tuple[uuid.UUID, int]] = []
@@ -242,10 +247,19 @@ class InterviewOrchestrator:
             if turn_id is None:
                 return
             await self._store.mark_interrupted(turn_id, spoken)
+            full = ""
             for index in range(len(self._turns) - 1, -1, -1):
                 if self._turns[index].role == TurnRole.INTERVIEWER:
+                    full = self._turns[index].text
                     self._turns[index] = self._turns[index].model_copy(update={"text": spoken})
                     break
+            if (
+                self._opened is not None
+                and self._opened[0] == turn_id
+                and not last_sentence_heard(full, spoken)
+            ):
+                self._unasked = (self._opened[1],)
+                log.info("orchestrator_question_cut_before_asked")
             for turns in self._question_turns.values():
                 for index, turn in enumerate(turns):
                     if turn.turn_id == turn_id:
@@ -354,6 +368,7 @@ class InterviewOrchestrator:
         span: OpenSpan,
     ) -> AsyncGenerator[OrchestratorEvent, None]:
         plan, state = self._require()
+        self._unasked = None  # 面试官重新开口了：没问出来的题这次会再问
         yield StateEvent(value="speaking")
         front = self._providers.llm(
             "llm_front",
@@ -389,6 +404,10 @@ class InterviewOrchestrator:
             start_ms=trigger_ms,
             end_ms=trigger_ms,
         )
+        opens = (
+            directive.question_id is not None and directive.question_id != self._prior_question_id
+        )
+        self._opened = (turn_id, self._prior_question_id) if opens else None
         yield InterviewerDone(turn_id=turn_id, text=full_text)
         yield StateEvent(value="paused" if state.paused else "listening")
 
@@ -443,6 +462,9 @@ class InterviewOrchestrator:
         transition: str,
         span: OpenSpan,
     ) -> AsyncGenerator[OrchestratorEvent, None]:
+        self._prior_question_id = (
+            self._state.current_question_id if self._state is not None else None
+        )
         self._state = step.state
         span.span.set_attribute("state.phase", step.state.phase.value)
         if step.directive is not None:
@@ -524,6 +546,9 @@ class InterviewOrchestrator:
                     await self._record_ignored_turn(text, start_ms, end_ms)
                     return
                 question = self._current_question()
+                # C60：新题没问出来就被打断，这一轮是候选人接着说上一题，记在上一题下
+                unasked, self._unasked = self._unasked, None
+                turn_question_id = unasked[0] if unasked else state.current_question_id
                 # 写库放到后台：经隧道的开发库一次写入要好几秒，原来过渡语要等它写完才说
                 # （PR-30 实测说完到开口 12 秒）。先记进内存（评估要用），面试官正式回答前再等写完，
                 # 保证转写顺序；评估结果落库也等这一轮写完（外键）。
@@ -532,7 +557,7 @@ class InterviewOrchestrator:
                     candidate_turn_id,
                     TurnRole.CANDIDATE,
                     text,
-                    state.current_question_id,
+                    turn_question_id,
                     state.phase,
                     start_ms,
                     end_ms,
@@ -541,7 +566,7 @@ class InterviewOrchestrator:
                     self._store.append_turn(
                         role=TurnRole.CANDIDATE,
                         text=text,
-                        question_id=state.current_question_id,
+                        question_id=turn_question_id,
                         start_ms=start_ms,
                         end_ms=end_ms,
                         turn_id=candidate_turn_id,
@@ -563,6 +588,11 @@ class InterviewOrchestrator:
                     # 请求补充（C59）：交给评估会被当成回答，追问次数满了就直接换题。
                     # 面试官只说一句“请说”，之后按“我想一下”等候选人，接着说的算同一题的回答
                     shortcut, intent = Think(now_ms=end_ms), "add_more"
+                elif unasked is not None:
+                    # 不按新题评估、不算追问：把被打断的新题再问一遍
+                    shortcut, intent = Command(now_ms=end_ms, command="repeat"), "reask"
+                if unasked is not None and isinstance(shortcut, Think):
+                    self._unasked = unasked  # 等候选人说完再问
                 if shortcut is not None:
                     await saved
                     span.span.set_attribute("turn.intent", intent)

@@ -33,6 +33,7 @@ from interview.domain.interviewer import (
     ends_with_question,
     english_fallback,
     is_mostly_chinese,
+    last_sentence_heard,
     speak,
 )
 from interview.domain.state_machine import Directive, DirectiveKind, Phase, Reason
@@ -721,3 +722,14 @@ async def test_chinese_interview_is_not_filtered_and_prompt_reminds_english_only
     english = FakeLLM(reply="Okay.", chunk_size=100)
     _ = [s async for s in speak(english, en_input(), interview_id=INTERVIEW_ID)]
     assert "Reply in English only" in english.calls[0]["messages"][-1]["content"]
+
+
+def test_last_sentence_heard_checks_whether_the_question_was_played() -> None:
+    # C60：被打断时最后一句（题目）播完没有；比较时忽略标点、大小写和空白
+    full = "Got it. Let's look at your resume. How did your pipeline cut onboarding time?"
+    assert not last_sentence_heard(full, "Got it.")
+    assert not last_sentence_heard(full, "Got it. Let's look at your resume. How did your")
+    assert last_sentence_heard(
+        full, "got it lets look at your resume how did your pipeline cut onboarding time"
+    )
+    assert last_sentence_heard("", "")

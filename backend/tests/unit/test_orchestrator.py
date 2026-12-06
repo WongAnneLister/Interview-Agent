@@ -993,6 +993,61 @@ async def test_interrupted_interviewer_turn_keeps_only_spoken_text(make_harness:
     await harness.orchestrator.aclose()
 
 
+async def open_q2(harness: Harness) -> tuple[str, str]:
+    """答完第一题、面试官换到第二题，返回（过渡语, 这段话全文）。"""
+    await open_to_deep(harness)
+    events = await collect(harness.orchestrator.on_user_turn(CANDIDATE_TEXT, 10_000, 20_000))
+    state = harness.orchestrator.state
+    assert state is not None and state.current_question_id == "q2"
+    transition = next(s.text for s in events_of(events, InterviewerSentence) if s.transition)
+    return transition, events_of(events, InterviewerDone)[-1].text
+
+
+async def test_new_question_cut_before_it_is_asked_is_asked_again(make_harness: Any) -> None:
+    # C60：换到新题的那段话只播出过渡语就被打断，候选人接着说的是上一题：记在上一题下、
+    # 不按新题评估、不算追问，面试官把新题再问一遍；之后的回答才按新题评估
+    harness = await make_harness(
+        actions=["next_question"], front_reply="说到 Northwind，你们怎么做失败重试？"
+    )
+    transition, _ = await open_q2(harness)
+    await harness.orchestrator.truncate_interviewer_turn(transition)
+    eval_calls, front_calls = len(harness.eval_llm.calls), len(harness.front.calls)
+
+    events = await collect(
+        harness.orchestrator.on_user_turn("还有一点，消费端用唯一键去重。", 30_000, 35_000)
+    )
+    assert len(harness.eval_llm.calls) == eval_calls
+    assert len(harness.front.calls) == front_calls + 1
+    assert events_of(events, InterviewerDone)
+    state = harness.orchestrator.state
+    assert state is not None and (state.current_question_id, state.follow_ups) == ("q2", 0)
+    assert state.last_directive is not None and state.last_directive.kind == "ask"
+    turns = await fetch_turns(harness)
+    candidate = [t for t in turns if t.role == TurnRole.CANDIDATE][-1]
+    assert candidate.question_id == "q1"
+
+    await collect(harness.orchestrator.on_user_turn(CANDIDATE_TEXT, 40_000, 50_000))
+    assert len(harness.eval_llm.calls) == eval_calls + 1
+    prompt = json.dumps(harness.eval_llm.calls[-1]["messages"], ensure_ascii=False, default=str)
+    assert "深挖 Northwind Labs 项目" in prompt and "唯一键去重" not in prompt
+    await harness.orchestrator.aclose()
+
+
+async def test_new_question_cut_after_it_was_asked_is_answered_normally(
+    make_harness: Any,
+) -> None:
+    # 题目已经完整播出才被打断：候选人是在回答新题，照常评估
+    harness = await make_harness(
+        actions=["next_question"], front_reply="说到 Northwind，你们怎么做失败重试？"
+    )
+    _, full = await open_q2(harness)
+    await harness.orchestrator.truncate_interviewer_turn(full)
+    eval_calls = len(harness.eval_llm.calls)
+    await collect(harness.orchestrator.on_user_turn(CANDIDATE_TEXT, 30_000, 40_000))
+    assert len(harness.eval_llm.calls) == eval_calls + 1
+    await harness.orchestrator.aclose()
+
+
 async def test_think_request_waits_silently_then_checks_in(make_harness: Any) -> None:
     # PR-30：“让我想想”进入等待，面试官不接话、不评估；思考超时后温和询问
     harness = await make_harness(actions=["next_question"])
