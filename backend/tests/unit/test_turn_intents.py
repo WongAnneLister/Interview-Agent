@@ -12,6 +12,7 @@ from interview.domain.turn_intents import (
     clean_english_transcript,
     ends_dangling,
     ends_with_done,
+    is_add_more_request,
     is_backchannel,
     is_clarify_request,
     is_repeat_request,
@@ -98,6 +99,42 @@ def test_think_requests(text: str) -> None:
 )
 def test_not_think_requests(text: str) -> None:
     assert not is_think_request(text)
+
+
+# ---- 请求补充（C59）----
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Sorry, can I add one more thing about that?",  # 语音层评测的插话原话
+        "Comma can I add one more thing?",  # 识别把句首停顿转成 “Comma”
+        "Wait, one more thing.",
+        "Can I add to my previous answer?",
+        "I'd like to add something, if possible.",
+        "我补充一下。",
+        "嗯，我还想补充一点",
+        "可以补充一下吗？",
+    ],
+)
+def test_add_more_requests(text: str) -> None:
+    assert is_add_more_request(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "One more thing, we used Redis locks.",  # 说法后面跟着实际内容：是在回答
+        "Let me add that we used Redis locks.",
+        "我补充一下，我们用了 Redis 分布式锁。",
+        "I want to add a cache layer in front of the database because reads dominate "
+        "and the hit rate would be high.",  # 长句
+        "Can I have a minute?",
+    ],
+)
+def test_not_add_more_requests(text: str) -> None:
+    assert not is_add_more_request(text)
 
 
 @pytest.mark.parametrize(

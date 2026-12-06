@@ -50,6 +50,7 @@ from interview.domain.state_machine import (
 from interview.domain.state_machine import start as machine_start
 from interview.domain.state_machine import step as machine_step
 from interview.domain.turn_intents import (
+    is_add_more_request,
     is_clarify_request,
     is_repeat_request,
     is_think_request,
@@ -73,6 +74,9 @@ __all__ = [
 ]
 
 log = structlog.get_logger(__name__)
+
+# 候选人请求补充时面试官只说这一句，不追加问题（C59）
+_GO_AHEAD: dict[Language, str] = {Language.ZH: "好的，请说。", Language.EN: "Sure, go ahead."}
 
 
 class InterviewOrchestrator:
@@ -388,6 +392,25 @@ class InterviewOrchestrator:
         yield InterviewerDone(turn_id=turn_id, text=full_text)
         yield StateEvent(value="paused" if state.paused else "listening")
 
+    async def _say_fixed(
+        self, text: str, trigger_ms: int
+    ) -> AsyncGenerator[OrchestratorEvent, None]:
+        """不调模型，直接说一句固定的话（请求补充时的“请说”）。"""
+        _, state = self._require()
+        yield StateEvent(value="speaking")
+        yield InterviewerDelta(text=text)
+        yield InterviewerSentence(text=text)
+        turn_id = await self._append_turn(
+            role=TurnRole.INTERVIEWER,
+            text=text,
+            question_id=state.current_question_id,
+            phase=state.phase,
+            start_ms=trigger_ms,
+            end_ms=trigger_ms,
+        )
+        yield InterviewerDone(turn_id=turn_id, text=text)
+        yield StateEvent(value="listening")
+
     async def _finish_ended(self) -> None:
         if self._ended_called:
             return
@@ -536,11 +559,21 @@ class InterviewOrchestrator:
                     shortcut, intent = Command(now_ms=end_ms, command="repeat"), "clarify"
                 elif is_think_request(text, self._config.keywords):
                     shortcut, intent = Think(now_ms=end_ms), "think"
+                elif is_add_more_request(text, self._config.keywords):
+                    # 请求补充（C59）：交给评估会被当成回答，追问次数满了就直接换题。
+                    # 面试官只说一句“请说”，之后按“我想一下”等候选人，接着说的算同一题的回答
+                    shortcut, intent = Think(now_ms=end_ms), "add_more"
                 if shortcut is not None:
                     await saved
                     span.span.set_attribute("turn.intent", intent)
                     with span.activate():
                         step = machine_step(plan, state, shortcut, self._config.machine)
+                    if intent == "add_more":
+                        async with aclosing(
+                            self._say_fixed(_GO_AHEAD[self._language], end_ms)
+                        ) as said:
+                            async for event in said:
+                                yield event
                     if intent == "clarify" and step.directive is not None:
                         step = step.model_copy(
                             update={

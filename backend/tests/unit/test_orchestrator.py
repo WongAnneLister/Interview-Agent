@@ -1015,6 +1015,37 @@ async def test_think_request_waits_silently_then_checks_in(make_harness: Any) ->
     await harness.orchestrator.aclose()
 
 
+async def test_add_more_request_gets_a_go_ahead_without_using_a_follow_up(
+    make_harness: Any,
+) -> None:
+    # C59：追问次数用完时“我补充一下”被当成回答评估，直接换题。现在不评估、不算追问，
+    # 面试官只说一句“请说”（不调模型），接着说的内容还算这一题
+    harness = await make_harness(actions=["follow_up", "follow_up", "follow_up"])
+    await open_to_deep(harness)
+    await collect(harness.orchestrator.on_user_turn(CANDIDATE_TEXT, 10_000, 20_000))
+    await collect(harness.orchestrator.on_user_turn(CANDIDATE_TEXT, 30_000, 40_000))
+    before = harness.orchestrator.state
+    assert before is not None and before.follow_ups == 2
+    eval_calls, front_calls = len(harness.eval_llm.calls), len(harness.front.calls)
+
+    events = await collect(harness.orchestrator.on_user_turn("我补充一下。", 50_000, 51_000))
+    assert [s.text for s in events_of(events, InterviewerSentence)] == ["好的，请说。"]
+    assert len(events_of(events, InterviewerDone)) == 1
+    assert (len(harness.eval_llm.calls), len(harness.front.calls)) == (eval_calls, front_calls)
+    state = harness.orchestrator.state
+    assert state is not None and state.waiting_for_thought
+    assert (state.follow_ups, state.current_question_id) == (2, before.current_question_id)
+    turns = await fetch_turns(harness)
+    assert [(t.role, t.text) for t in turns[-2:]] == [
+        (TurnRole.CANDIDATE, "我补充一下。"),
+        (TurnRole.INTERVIEWER, "好的，请说。"),
+    ]
+
+    await collect(harness.orchestrator.on_user_turn(CANDIDATE_TEXT, 55_000, 60_000))
+    assert len(harness.eval_llm.calls) == eval_calls + 1  # 补充的内容照常评估
+    await harness.orchestrator.aclose()
+
+
 async def test_transition_does_not_wait_for_turn_write(make_harness: Any) -> None:
     # PR-30 实测：经隧道写库要好几秒，过渡语排在写库后面，说完到开口 12 秒
     harness = await make_harness(actions=["next_question"])

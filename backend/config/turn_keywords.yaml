@@ -9,6 +9,8 @@
 # dangling：句子明显没说完的结尾词（C56）。转写停在这些词上时，轮次模型判“没说完”的
 #        最长等待放宽到 TURN_DANGLING_MAX_DELAY_S。英文按整词比较，中文按句尾字比较。
 #        只影响“没说完”时等多久，所以 “I think so.” 这种完整句子即使以 so 结尾也照常接话。
+# add_more：候选人请求补充（C59）。只认短句，说法后面最多跟几个虚词（about that / 一下吗），
+#        后面跟着实际内容的不算。面试官只说一句“请说”，不打分、不算追问。英文按整词比较。
 
 think:
   zh:
@@ -121,3 +123,30 @@ dangling:
     - "uh"
     - "and then"
     - "such as"
+
+add_more:
+  zh:
+    - 我补充一下
+    - 我再补充
+    - 我想补充
+    - 我还想补充
+    - 我能补充
+    - 我可以补充
+    - 能不能补充
+    - 可以补充
+    - 能补充
+    - 我再说一点
+    - 我再加一点
+  en:
+    - can i add
+    - could i add
+    - may i add
+    - can i say one more thing
+    - can i say something
+    - let me add
+    - i want to add
+    - i'd like to add
+    - i would like to add
+    - i have something to add
+    - i have one more thing
+    - one more thing

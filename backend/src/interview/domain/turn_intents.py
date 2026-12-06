@@ -135,6 +135,7 @@ class TurnKeywords:
     done: tuple[str, ...]
     backchannel: tuple[str, ...] = ()
     dangling: tuple[str, ...] = ()  # 未压缩：英文要按整词比较（“band” 不算以 “and” 结尾）
+    add_more: tuple[str, ...] = ()  # 同上，英文按整词比较（C59）
 
     @classmethod
     def load(cls, path: Path) -> TurnKeywords:
@@ -147,15 +148,18 @@ class TurnKeywords:
                 raise ValueError(f"{path}：{group} 词表为空")
             return tuple(sorted(set(items), key=len, reverse=True))
 
+        def word_phrases(group: str) -> tuple[str, ...]:
+            by_language = cast(dict[str, list[str]], raw.get(group) or {})
+            return tuple(
+                " ".join(_words(str(p))) for words in by_language.values() for p in words or []
+            )
+
         return cls(
             think=phrases("think"),
             done=phrases("done"),
             backchannel=phrases("backchannel", required=False),
-            dangling=tuple(
-                " ".join(_words(str(p)))
-                for words in cast(dict[str, list[str]], raw.get("dangling") or {}).values()
-                for p in words or []
-            ),
+            dangling=word_phrases("dangling"),
+            add_more=tuple(sorted(word_phrases("add_more"), key=len, reverse=True)),
         )
 
 
@@ -176,6 +180,42 @@ def is_think_request(text: str, keywords: TurnKeywords | None = None) -> bool:
         return False
     squashed = _squash(stripped)
     return any(phrase in squashed for phrase in (keywords or default_keywords()).think)
+
+
+# 请求补充的说法前后只能是这些词（“Sorry, can I add one more thing about that?”），
+# 跟着实际内容的（“One more thing, we used Redis locks”）是在回答，照常评估（C59）
+_ADD_MORE_FILLER = frozenset(
+    (  # noqa: SIM905 一行一个词太长
+        "sorry um uh er ah oh hmm hey wait excuse me actually so and also okay ok well yeah yes "
+        "sure hold on just quickly quick please if possible before we move about that this it to "
+        "the my last previous answer question point a bit more one thing something else here too "
+        "first i can may really "
+        "comma"  # 识别有时把句首停顿转成 “Comma”（C59 那场评测里出现两次）
+    ).split()
+)
+MAX_ADD_MORE_CJK_EXTRA = 6  # 中文说法前后最多再有几个字（“一下吗”“刚才那个”）
+
+
+def is_add_more_request(text: str, keywords: TurnKeywords | None = None) -> bool:
+    """候选人这一轮是不是只在请求补充（“can I add one more thing?”“我补充一下”）。"""
+    stripped = text.strip()
+    if not stripped or not _short(stripped):
+        return False
+    words = _words(stripped)
+    squashed = "".join(words)
+    for phrase in (keywords or default_keywords()).add_more:  # 已按长度从长到短排好
+        if _CJK.search(phrase):
+            compact = phrase.replace(" ", "")
+            if compact in squashed and len(squashed) - len(compact) <= MAX_ADD_MORE_CJK_EXTRA:
+                return True
+            continue
+        target = phrase.split()
+        for at in range(len(words) - len(target) + 1):
+            if words[at : at + len(target)] == target:
+                rest = words[:at] + words[at + len(target) :]
+                if all(word in _ADD_MORE_FILLER for word in rest):
+                    return True
+    return False
 
 
 def ends_with_done(text: str, keywords: TurnKeywords | None = None) -> bool:
