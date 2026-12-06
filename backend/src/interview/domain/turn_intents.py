@@ -57,11 +57,21 @@ def _short(text: str) -> bool:
 
 
 def is_repeat_request(text: str) -> bool:
-    """候选人这一轮是不是在请面试官再说一遍（中英文都认，候选人常常混说）。"""
+    """候选人这一轮是不是在请面试官再说一遍（中英文都认，候选人常常混说）。
+
+    超过短句长度时见 _request_with_questions；同时在反问意思的算反问（is_clarify_request）。
+    """
     stripped = text.strip()
-    if not stripped or not _short(stripped):
+    if not stripped:
         return False
-    return bool(_REPEAT_ZH.search(stripped) or _REPEAT_EN.search(stripped))
+    if _short(stripped):
+        return _is_repeat(stripped)
+    sentences = _request_with_questions(stripped)
+    return any(map(_is_repeat, sentences)) and not any(map(_is_clarify, sentences))
+
+
+def _is_repeat(text: str) -> bool:
+    return bool(_REPEAT_ZH.search(text) or _REPEAT_EN.search(text))
 
 
 # 候选人没听懂题目、在反问（C44 实测 “What is the real case?” 被当成回答直接换题）
@@ -81,6 +91,7 @@ _CLARIFY_EN = re.compile(
     r"|\bi (do ?n[o']?t|did ?n[o']?t|can ?n?[o']?t)( really| quite| fully)? "
     r"(understand|get it|get the question|follow)\b"
     r"|\b(more simply|simpler words|simple words|simple english|in simple terms)\b"
+    r"|\b(in )?(a )?(simpler|easier|more simple|simple) way\b"  # C64 实测原话
     r"|\bnot sure what you mean\b|\bwhat are you asking\b"
     r"|^\W*(about|of) what\W*$|^\W*which (one|part|project)\W*$",  # “About what?”（C45）
     re.IGNORECASE,
@@ -90,9 +101,46 @@ _CLARIFY_EN = re.compile(
 def is_clarify_request(text: str) -> bool:
     """候选人这一轮是不是在反问题目的意思（短句才算，长回答里顺带一句不算）。"""
     stripped = text.strip()
-    if not stripped or not _short(stripped):
+    if not stripped:
         return False
-    return bool(_CLARIFY_ZH.search(stripped) or _CLARIFY_EN.search(stripped))
+    if _short(stripped):
+        return _is_clarify(stripped)
+    return any(map(_is_clarify, _request_with_questions(stripped)))
+
+
+def _is_clarify(text: str) -> bool:
+    return bool(_CLARIFY_ZH.search(text) or _CLARIFY_EN.search(text))
+
+
+# 非母语候选人请对方解释时常先复述没听懂的地方，整句超过短句长度（C64 实测 21 个词：
+# “Sorry, I don't understand. Millions of events? You mean the tracking service?
+# Can you say it again in a simpler way?”）。只放宽到这么长，且每句都得是请求或短问句
+MAX_REQUEST_WORDS = 30
+MAX_REQUEST_CJK_CHARS = 60
+_SENTENCE_END = re.compile(r"(?<=[.?!。？！])\s*")
+_QUESTION_END = ("?", "？")
+
+
+def _request_with_questions(text: str) -> list[str]:
+    """长一点的请求：最后一句是请重复 / 请解释，其余每句是请求或短问句，返回各句；否则返回空。
+
+    夹着陈述句的（“We used Kafka. Can you repeat?”）是在答题，不算。
+    """
+    limit_ok = (
+        len(text) <= MAX_REQUEST_CJK_CHARS
+        if _CJK.search(text)
+        else len(text.split()) <= MAX_REQUEST_WORDS
+    )
+    if not limit_ok:
+        return []
+    sentences = [s for s in _SENTENCE_END.split(text) if _words(s)]
+    if len(sentences) < 2 or not (_is_repeat(sentences[-1]) or _is_clarify(sentences[-1])):
+        return []
+    for sentence in sentences:
+        request = _is_repeat(sentence) or _is_clarify(sentence)
+        if not _short(sentence) or not (request or sentence.rstrip().endswith(_QUESTION_END)):
+            return []
+    return sentences
 
 
 _NOISE = re.compile(r"[\W_]+", re.UNICODE)  # 标点、空白：匹配时都忽略

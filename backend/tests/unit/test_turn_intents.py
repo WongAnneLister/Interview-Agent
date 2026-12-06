@@ -190,10 +190,61 @@ def test_empty_keyword_group_is_rejected(tmp_path: Path) -> None:
         "About what?",
         "Which project?",
         "什么方面？",
+        "Can you say it in a simpler way?",
+        # 先复述没听懂的地方再请对方解释，超过短句长度也算（C64 实测原话）
+        "Sorry, I don't understand. Millions of events? You mean the tracking service? "
+        "Can you say it again in a simpler way?",
+        "Sorry, I am not sure what you mean. The order service or the tracking service? "
+        "Could you explain the question?",
+        "不好意思，我没太懂你的意思。你说的每天几百万条事件，是指追踪服务那边的吗？能不能解释一下？",
     ],
 )
 def test_clarify_requests(text: str) -> None:
     assert is_clarify_request(text)
+
+
+def test_longer_request_that_also_asks_for_meaning_is_a_clarify() -> None:
+    # 编排器先判“请重复”：长句里既说没懂又请再说一遍，要按反问处理（先解释再问）
+    text = (
+        "Sorry, I don't understand. Millions of events? You mean the tracking service? "
+        "Can you say it again in a simpler way?"
+    )
+    assert not is_repeat_request(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # 复述了几句、最后请对方再说一遍：长一点也算（C64）
+        "Sorry, the tracking service? The one with millions of events? Could you repeat the "
+        "question please?",
+        "Sorry, which part? The retry part or the outbox part? Can you say that again?",
+    ],
+)
+def test_longer_repeat_requests(text: str) -> None:
+    assert is_repeat_request(text)
+    assert not is_clarify_request(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # 夹着陈述句：已经在答题
+        "We used Kafka with three partitions for the order events. Can you repeat the question?",
+        "Do you mean scaling? We sharded the database by user id and added read replicas. "
+        "Is that what you mean?",
+        # 最后一句不是请求：在反问细节后自己接着答
+        "Sorry, I don't understand. Do you mean the tracking service? "
+        "The tracking service handles millions of events every day?",
+        # 太长：不再当请求
+        "Sorry? Sorry? Sorry? Sorry? Sorry? Sorry? Sorry? Sorry? Sorry? Sorry? Sorry? Sorry? "
+        "Sorry? Sorry? Sorry? Sorry? Sorry? Sorry? Sorry? Sorry? Sorry? Sorry? Sorry? Sorry? "
+        "Sorry? Sorry? Sorry? Sorry? Sorry? Sorry? Could you explain?",
+    ],
+)
+def test_long_turns_that_are_not_requests(text: str) -> None:
+    assert not is_repeat_request(text)
+    assert not is_clarify_request(text)
 
 
 @pytest.mark.parametrize(
