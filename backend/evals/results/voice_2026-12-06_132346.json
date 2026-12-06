@@ -1,0 +1,40 @@
+[
+  {
+    "fixture": "en_backend",
+    "persona": "non_native",
+    "interview_id": "e6172654-3f56-4b3e-ad64-4a92cfff463f",
+    "ended": false,
+    "report_ready": false,
+    "answers": 5,
+    "duration_s": 413.25474608293734,
+    "e2e_ms": [
+      2771,
+      2467,
+      2488,
+      2921,
+      2537,
+      2504,
+      7241
+    ],
+    "overlaps": 0,
+    "barge_ins": 2,
+    "checks": [
+      {
+        "behavior": "pause",
+        "passed": false,
+        "detail": "面试官在第 2.2 秒开口"
+      },
+      {
+        "behavior": "think",
+        "passed": true,
+        "detail": "10 秒内面试官没有开口"
+      },
+      {
+        "behavior": "backchannel",
+        "passed": false,
+        "detail": "面试官在 1.3 秒后停下（误打断）"
+      }
+    ],
+    "error": "第 5 次回答后面试官 120 秒没有交回话轮"
+  }
+]
