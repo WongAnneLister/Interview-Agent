@@ -22,8 +22,10 @@ import random
 import sys
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import asdict
 from datetime import datetime
+from typing import Protocol
 
 import numpy as np
 import structlog
@@ -37,6 +39,7 @@ from evals.prep_cache import PrepCache
 from evals.session import EVAL_DURATION_MIN, EvalContext, _plan  # pyright: ignore[reportPrivateUsage]
 from evals.voice_candidate import (
     FRAME_BYTES,
+    StateChange,
     VoiceCandidate,
     mac_say,
     mac_say_available,
@@ -129,19 +132,45 @@ async def wait_interviewer_turn(candidate: VoiceCandidate, timeout_s: float) -> 
 
 
 MISSED = -1.0  # 面试官已经说完，没机会插话：顺延到下一次
+MAX_SEGMENTS = 3  # 过渡语、正文……一次回复最多看几段
+BODY_WAIT_S = 8.0  # 过渡语说完到正文开口最多等多久（中间是前台模型和合成）
+
+
+class InterviewerState(Protocol):
+    state: str | None
+    states: list[StateChange]
+
+    async def wait_state(self, accept: Callable[[str | None], bool], timeout_s: float) -> bool: ...
+
+
+async def wait_sustained_speech(
+    candidate: InterviewerState, delay_s: float, first_timeout_s: float
+) -> bool:
+    """等到面试官的某一段话已经连续说了 delay_s 秒。
+
+    回复常以不到 1 秒的过渡语（“I see.”）开头，之后才是正文（C56 复测两次插话都落空）：
+    这一段没说满就等下一段，最多看 MAX_SEGMENTS 段、段间最多等 BODY_WAIT_S。
+    """
+    timeout_s = first_timeout_s
+    for _ in range(MAX_SEGMENTS):
+        if not await candidate.wait_state(lambda s: s == "speaking", timeout_s):
+            return False
+        segment = len(candidate.states)
+        await asyncio.sleep(delay_s)
+        if candidate.state == "speaking" and len(candidate.states) == segment:
+            return True
+        timeout_s = BODY_WAIT_S
+    return False
 
 
 async def interrupt_while_speaking(
     candidate: VoiceCandidate, phrase: str, delay_s: float
 ) -> float | None:
-    """面试官开口 delay_s 秒后说 phrase；返回面试官多久后停下。
+    """面试官一段话说了 delay_s 秒时说 phrase；返回面试官多久后停下。
 
-    面试官没停返回 None；它已经说完、没机会插话返回 MISSED。
+    面试官没停返回 None；整段回复都没机会插话返回 MISSED。
     """
-    if not await candidate.wait_state(lambda s: s == "speaking", REPLY_TIMEOUT_S):
-        return MISSED
-    await asyncio.sleep(delay_s)
-    if candidate.state != "speaking":
+    if not await wait_sustained_speech(candidate, delay_s, REPLY_TIMEOUT_S):
         return MISSED
     pcm = await candidate.synthesize(phrase)
     started = time.monotonic()

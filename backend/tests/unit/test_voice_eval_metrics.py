@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
+import time
+from collections.abc import Callable
+
+import pytest
+
 from evals.voice_metrics import (
     BehaviorCheck,
     VoiceSessionResult,
@@ -74,3 +80,51 @@ def test_cap_answer_cuts_at_a_sentence_end() -> None:
     capped = cap_answer(text, 100)
     assert len(capped) <= 100 and capped.endswith(".")
     assert cap_answer("short answer.", 100) == "short answer."
+
+
+class FakeInterviewer:
+    """按脚本切换状态：[(几秒后, 状态), ...]。"""
+
+    def __init__(self, script: list[tuple[float, str]]) -> None:
+        from evals.voice_candidate import StateChange
+
+        self.state: str | None = None
+        self.states: list[StateChange] = []
+        self._changed = asyncio.Event()
+
+        async def play() -> None:
+            start = time.monotonic()
+            for at, value in script:
+                await asyncio.sleep(max(0.0, start + at - time.monotonic()))
+                self.state = value
+                self.states.append(StateChange(time.monotonic(), value))
+                self._changed.set()
+
+        self.task = asyncio.create_task(play())
+
+    async def wait_state(self, accept: Callable[[str | None], bool], timeout_s: float) -> bool:
+        deadline = time.monotonic() + timeout_s
+        while not accept(self.state):
+            self._changed.clear()
+            try:
+                await asyncio.wait_for(self._changed.wait(), deadline - time.monotonic())
+            except TimeoutError:
+                return False
+        return True
+
+
+async def test_barge_in_waits_past_a_short_transition_for_the_body(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from evals import voice_run
+    from evals.voice_run import wait_sustained_speech
+
+    monkeypatch.setattr(voice_run, "BODY_WAIT_S", 0.2)
+
+    # 过渡语 0.05 秒 → 想 0.05 秒 → 正文：插在正文里，不落在过渡语后的空档
+    interviewer = FakeInterviewer([(0.0, "speaking"), (0.05, "thinking"), (0.1, "speaking")])
+    assert await wait_sustained_speech(interviewer, 0.08, 1.0)
+    assert interviewer.state == "speaking" and len(interviewer.states) == 3
+    # 整段回复都很短：交回话轮后不再插
+    short = FakeInterviewer([(0.0, "speaking"), (0.03, "listening")])
+    assert not await wait_sustained_speech(short, 0.08, 1.0)
