@@ -247,6 +247,11 @@ class InterviewOrchestrator:
                     if turn.turn_id == turn_id:
                         turns[index] = turn.model_copy(update={"text": spoken})
 
+    @property
+    def transition_phrases(self) -> tuple[str, ...]:
+        """这场面试会用到的过渡语（按语言和风格），语音层提前合成（C8）。"""
+        return self._picker.options
+
     def asr_context(self) -> str | None:
         """语音识别的上下文：专有名词 + 面试官最近一句话（每段识别开始时取一次，C55）。"""
         if self._plan is None:

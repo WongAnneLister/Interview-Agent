@@ -49,6 +49,7 @@ from pathlib import Path
 import structlog
 from livekit import rtc
 from livekit.agents import (
+    NOT_GIVEN,
     Agent,
     AgentServer,
     AgentSession,
@@ -111,6 +112,7 @@ from interview.voice.recording import SAVE_TIMEOUT_S as RECORDING_SAVE_TIMEOUT_S
 from interview.voice.recording import SessionRecording
 from interview.voice.session import DispatchMetadata, candidate_identity
 from interview.voice.stt_plugin import ProviderSTT
+from interview.voice.transition_audio import TransitionAudio
 from interview.voice.tts_plugin import ProviderTTS
 from interview.voice.turn_metrics import TurnRecorder, TurnSample, observe
 from interview.voice.turn_policy import (
@@ -266,13 +268,23 @@ class _QueueSink:
 
 
 class LiveKitSpeaker:
-    def __init__(self, session: AgentSession[None], *, interruptions: bool = True) -> None:
+    def __init__(
+        self,
+        session: AgentSession[None],
+        *,
+        interruptions: bool = True,
+        prepared: TransitionAudio | None = None,
+    ) -> None:
         self._session = session
         self._interruptions = interruptions  # TURN_INTERRUPTION_ENABLED
+        self._prepared = prepared  # 提前合成好的过渡语（C8）
 
     def say(self, text: str, *, interruptible: bool = True) -> Playout:
+        audio = self._prepared.audio(text) if self._prepared is not None else None
         handle = self._session.say(  # pyright: ignore[reportUnknownMemberType]
-            text, allow_interruptions=interruptible and self._interruptions
+            text,
+            audio=audio if audio is not None else NOT_GIVEN,
+            allow_interruptions=interruptible and self._interruptions,
         )
         return _HandlePlayout(handle)
 
@@ -352,6 +364,7 @@ class InterviewAgent(Agent):
         recorder: TurnRecorder | None = None,
         recording: SessionRecording | None = None,
         language: Language = Language.ZH,
+        transitions: TransitionAudio | None = None,
     ) -> None:
         super().__init__(instructions="interview")  # pyright: ignore[reportUnknownMemberType]
         self._clock = clock
@@ -363,6 +376,7 @@ class InterviewAgent(Agent):
         self._recorder = recorder
         self._recording = recording
         self._language = language
+        self._transitions = transitions
         # 识别的最终结果晚到（C55）：这一轮还没提交时先记下，提交时直接换掉；已提交的交给编排器更正
         self._pending_corrections: list[tuple[str, str]] = []
         self._last_committed = ""
@@ -410,7 +424,9 @@ class InterviewAgent(Agent):
             if events is not None:
                 events.state(state)
 
-        speaker = LiveKitSpeaker(session, interruptions=self._turn.interruption_enabled)
+        speaker = LiveKitSpeaker(
+            session, interruptions=self._turn.interruption_enabled, prepared=self._transitions
+        )
         self._driver = self._make_driver(speaker, on_state)
         self._task = asyncio.create_task(self._drive(self._driver), name="voice_driver")
 
@@ -452,6 +468,8 @@ class InterviewAgent(Agent):
             self._overlapped = self._agent_speaking
         if event.old_state == "speaking" and event.new_state == "listening":
             self._stopped_at = event.created_at
+        if event.new_state == "speaking" and self._transitions is not None:
+            self._transitions.start()  # 开场白已经说完，合成连接空出来了
         if self._barge_in is not None:
             if event.new_state == "speaking":
                 self._barge_in.user_started()
@@ -751,6 +769,15 @@ async def entrypoint(ctx: JobContext) -> None:
     # 进房前建好厂商连接，避免把建连时间算进第一句的延迟（C8）
     stt.prewarm()
     tts.prewarm()
+    transitions = TransitionAudio(
+        ProviderTTS(
+            registry.tts(call(UsageRole.TTS)),
+            language=meta.language,
+            voice=settings.providers.tts.voice_for(meta.language.value) or None,
+        ),
+        lambda: orchestrator.transition_phrases,
+    )
+    ctx.add_shutdown_callback(transitions.aclose)
 
     channel = EventChannel.for_room(ctx.room)
     ctx.add_shutdown_callback(channel.aclose)
@@ -801,6 +828,7 @@ async def entrypoint(ctx: JobContext) -> None:
         recorder=recorder,
         recording=job.recording,
         language=meta.language,
+        transitions=transitions,
     )
     job.agent = agent
     stt.on_correction = agent.on_stt_correction

@@ -375,6 +375,10 @@ class TransitionPicker:
         self._rng = rng or random.Random()  # noqa: S311
         self._recent: list[str] = []
 
+    @property
+    def options(self) -> tuple[str, ...]:
+        return self._options
+
     def pick(self) -> str:
         forbidden: set[str] = set(self._recent[-self._avoid_last :]) if self._avoid_last else set()
         candidates = [item for item in self._options if item not in forbidden]

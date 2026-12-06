@@ -290,6 +290,17 @@ async def test_agent_adjusts_turn_policy_from_finals_and_interims() -> None:
     driver.user_turn.assert_called_once()
 
 
+def test_transitions_are_prepared_once_the_candidate_first_speaks() -> None:
+    # 开场白说完、候选人开口时合成连接才空出来（C8）
+    agent, _, _ = make_agent()
+    transitions = MagicMock()
+    agent._transitions = transitions  # pyright: ignore[reportPrivateUsage]
+    agent._on_agent_state(MagicMock(new_state="speaking", created_at=1.0))  # pyright: ignore[reportPrivateUsage]
+    transitions.start.assert_not_called()
+    agent._on_user_state(speaking(5.0))  # pyright: ignore[reportPrivateUsage]
+    transitions.start.assert_called_once()
+
+
 def test_done_phrase_commits_the_turn_once() -> None:
     agent, _, _ = make_agent()
     session = MagicMock()
