@@ -1101,6 +1101,23 @@ async def test_add_more_request_gets_a_go_ahead_without_using_a_follow_up(
     await harness.orchestrator.aclose()
 
 
+@pytest.mark.parametrize("text", ["我补充一下。", CANDIDATE_TEXT])
+async def test_turn_that_ended_before_the_last_tick_does_not_move_time_back(
+    make_harness: Any, text: str
+) -> None:
+    # C62：定时检查已经用更晚的时间推进过状态机，这句话说完的时间更早：按较晚的时间算，不报错
+    harness = await make_harness(actions=["follow_up"])
+    await open_to_deep(harness)
+    await collect(harness.orchestrator.on_tick(50_000))
+    events = await collect(harness.orchestrator.on_user_turn(text, 30_000, 40_000))
+    assert events_of(events, InterviewerDone)
+    state = harness.orchestrator.state
+    assert state is not None and state.clock_ms == 50_000
+    turns = await fetch_turns(harness)
+    assert (turns[-2].text, turns[-2].end_ms) == (text, 40_000)  # 转写里还是原来的时间
+    await harness.orchestrator.aclose()
+
+
 async def test_transition_does_not_wait_for_turn_write(make_harness: Any) -> None:
     # PR-30 实测：经隧道写库要好几秒，过渡语排在写库后面，说完到开口 12 秒
     harness = await make_harness(actions=["next_question"])

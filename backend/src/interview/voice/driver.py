@@ -261,6 +261,10 @@ class VoiceDriver:
                 except TimeoutError:
                     _raise_if_cancelling()
                     await self._settle_cut()
+                    if not self._inbox.empty():
+                        # 等打断的音频停下要好几秒，期间候选人的话可能已经提交：先处理它。
+                        # 否则定时检查的时间晚于这句话说完的时间，状态机报时间倒退（C62）
+                        continue
                     if self._user_in_turn is not None and self._user_in_turn():
                         continue
                     events = orchestrator.on_tick(self._clock.now_ms())

@@ -433,7 +433,13 @@ class InterviewAgent(Agent):
     async def _drive(self, driver: VoiceDriver) -> None:
         # 只在这个任务里（编排器的调用都在其中发起）收前台模型的首 token
         first_latency_listener.set(self._on_first_latency)
-        if await driver.run():
+        try:
+            finished = await driver.run()
+        except Exception:
+            # 原来异常留在任务里没人取，面试官就此不说话、也没有日志（C62）
+            log.exception("voice_driver_failed")
+            raise
+        if finished:
             if self._events is not None:
                 self._events.ended()
             await self._on_ended()

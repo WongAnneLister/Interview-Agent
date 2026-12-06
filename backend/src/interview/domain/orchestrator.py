@@ -546,6 +546,8 @@ class InterviewOrchestrator:
                     await self._record_ignored_turn(text, start_ms, end_ms)
                     return
                 question = self._current_question()
+                # 状态机不许时间倒退：定时检查可能已用更晚的时间推进过（C62），按较晚的算
+                now_ms = max(end_ms, state.clock_ms)
                 # C60：新题没问出来就被打断，这一轮是候选人接着说上一题，记在上一题下
                 unasked, self._unasked = self._unasked, None
                 turn_question_id = unasked[0] if unasked else state.current_question_id
@@ -579,18 +581,18 @@ class InterviewOrchestrator:
                 shortcut: Command | Think | None = None
                 intent = ""
                 if is_repeat_request(text):
-                    shortcut, intent = Command(now_ms=end_ms, command="repeat"), "repeat"
+                    shortcut, intent = Command(now_ms=now_ms, command="repeat"), "repeat"
                 elif is_clarify_request(text):
-                    shortcut, intent = Command(now_ms=end_ms, command="repeat"), "clarify"
+                    shortcut, intent = Command(now_ms=now_ms, command="repeat"), "clarify"
                 elif is_think_request(text, self._config.keywords):
-                    shortcut, intent = Think(now_ms=end_ms), "think"
+                    shortcut, intent = Think(now_ms=now_ms), "think"
                 elif is_add_more_request(text, self._config.keywords):
                     # 请求补充（C59）：交给评估会被当成回答，追问次数满了就直接换题。
                     # 面试官只说一句“请说”，之后按“我想一下”等候选人，接着说的算同一题的回答
-                    shortcut, intent = Think(now_ms=end_ms), "add_more"
+                    shortcut, intent = Think(now_ms=now_ms), "add_more"
                 elif unasked is not None:
                     # 不按新题评估、不算追问：把被打断的新题再问一遍
-                    shortcut, intent = Command(now_ms=end_ms, command="repeat"), "reask"
+                    shortcut, intent = Command(now_ms=now_ms, command="repeat"), "reask"
                 if unasked is not None and isinstance(shortcut, Think):
                     self._unasked = unasked  # 等候选人说完再问
                 if shortcut is not None:
@@ -600,7 +602,7 @@ class InterviewOrchestrator:
                         step = machine_step(plan, state, shortcut, self._config.machine)
                     if intent == "add_more":
                         async with aclosing(
-                            self._say_fixed(_GO_AHEAD[self._language], end_ms)
+                            self._say_fixed(_GO_AHEAD[self._language], now_ms)
                         ) as said:
                             async for event in said:
                                 yield event
@@ -616,7 +618,7 @@ class InterviewOrchestrator:
                         self._respond(
                             step,
                             previous_phase=state.phase,
-                            trigger_ms=end_ms,
+                            trigger_ms=now_ms,
                             transition="",
                             span=span,
                         )
@@ -669,14 +671,14 @@ class InterviewOrchestrator:
                     step = machine_step(
                         plan,
                         state,
-                        Decision(now_ms=end_ms, action=decision.action, focus=decision.focus),
+                        Decision(now_ms=now_ms, action=decision.action, focus=decision.focus),
                         self._config.machine,
                     )
                 async with aclosing(
                     self._respond(
                         step,
                         previous_phase=state.phase,
-                        trigger_ms=end_ms,
+                        trigger_ms=now_ms,
                         transition=transition,
                         span=span,
                     )

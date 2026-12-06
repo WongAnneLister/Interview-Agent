@@ -386,6 +386,50 @@ async def test_reply_cut_by_a_backchannel_is_said_again() -> None:
     ]
 
 
+@dataclass
+class SlowSettleOrchestrator(FakeOrchestrator):
+    """回答被打断；等它停下（截断）期间，候选人的下一句提交进来。"""
+
+    speaker: FakeSpeaker | None = None
+    driver: VoiceDriver | None = None
+
+    def on_user_turn(
+        self, text: str, start_ms: int, end_ms: int
+    ) -> AsyncGenerator[OrchestratorEvent]:
+        self.calls.append(("turn", text, start_ms, end_ms))
+        if len([c for c in self.calls if c[0] == "turn"]) > 1:
+            return self._emit([EndedEvent()])
+        return self._cut_reply()
+
+    async def _cut_reply(self) -> AsyncGenerator[OrchestratorEvent]:
+        assert self.speaker is not None
+        yield sentence("好，那我们换一题。")
+        self.speaker.sinks[-1].playout.cut("好，")
+        yield InterviewerDone(turn_id=TURN, text="好，那我们换一题。")
+
+    async def truncate_interviewer_turn(self, spoken: str) -> None:
+        await super().truncate_interviewer_turn(spoken)
+        assert self.driver is not None
+        self.driver.user_turn("我能补充一点吗？", 200, 300)
+
+
+async def test_turn_committed_while_a_cut_settles_goes_before_the_timer() -> None:
+    # C62：定时检查先去等被打断的音频停下（好几秒），这期间候选人的话提交了。
+    # 原来接着跑定时检查，用的时间晚于这句话说完的时间，状态机报时间倒退，面试官从此不说话
+    orchestrator = SlowSettleOrchestrator()
+    orchestrator.state = object()  # type: ignore[assignment]
+    driver, speaker, _ = make(orchestrator, tick_s=0.01)
+    orchestrator.speaker, orchestrator.driver = speaker, driver
+    driver.user_turn("我做过支付系统。", 0, 100)
+    assert await driver.run() is True
+    assert orchestrator.truncated == ["好，"]
+    assert [c[:2] for c in orchestrator.calls] == [
+        ("command", "repeat"),  # 续面
+        ("turn", "我做过支付系统。"),
+        ("turn", "我能补充一点吗？"),
+    ]
+
+
 async def test_backchannel_without_a_cut_changes_nothing() -> None:
     orchestrator = FakeOrchestrator(replies=[[*speech("请继续。")], [EndedEvent()]])
     orchestrator.state = object()  # type: ignore[assignment]
