@@ -301,6 +301,7 @@ worker 日志：
 
 ## 待办与待验证
 
+- [ ] `test_orchestrator.py::test_transition_time_counts_toward_eval_deadline` 偶发失败（2026-12-06 一次）：断言整轮在 0.25 秒内结束，只比 0.2 秒的截止多 0.05 秒余量，整套 make check 时超了，单独跑 5 次都过。
 - [ ] `test_report.py::test_failures_are_sanitized[all_failed]` 偶发失败（报告停在 pending），两次都在机器很忙时的 make check 里出现，单独和整套重跑都复现不出来，待查。
 
 - [x] 核对识别参考文本、重跑识别并合并进 2026-10-17 报告（2026-10-17）。
